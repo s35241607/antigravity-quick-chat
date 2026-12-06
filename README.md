@@ -21,7 +21,7 @@
 ## 操作示範 Demo
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Antigravity Quick Chat Demo Walkthrough" width="760" />
+  <img src="docs/demo.webp" alt="Antigravity Quick Chat Demo Walkthrough" width="800" />
 </p>
 
 > 按下 **`Alt + Space`** 隨時喚出懸浮小窗，輸入問題或反白文字按 **`Alt + Shift + T`** 一鍵翻譯，用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
