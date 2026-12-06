@@ -1,0 +1,716 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from storage import get_scratch_dir
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+FALLBACK_MODELS = [
+    {"slug": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"slug": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"slug": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
+    {"slug": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"slug": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"slug": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+]
+
+
+def find_agy_executable() -> str | None:
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidate = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+    if candidate.exists():
+        return str(candidate)
+    return None
+
+
+def fetch_available_models() -> list[dict[str, str]]:
+    agy = find_agy_executable()
+    if not agy:
+        return FALLBACK_MODELS
+    try:
+        res = subprocess.run(
+            [agy, "models"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=12,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if res.returncode != 0:
+            return FALLBACK_MODELS
+        models: list[dict[str, str]] = []
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if not line or "\t" not in line:
+                continue
+            slug, label = line.split("\t", 1)
+            slug = slug.strip()
+            label = label.strip()
+            if slug and label and not slug.startswith("Fetching"):
+                models.append({"slug": slug, "label": label})
+        return models or FALLBACK_MODELS
+    except Exception:
+        return FALLBACK_MODELS
+
+
+def fetch_model_quota() -> list[dict[str, Any]]:
+    agy = find_agy_executable()
+    if not agy:
+        return []
+    try:
+        res = subprocess.run(
+            [agy, "usage", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=12,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        data = json.loads(res.stdout.strip())
+        groups = (((data.get("command") or {}).get("data") or {}).get("groups")) or []
+        parsed: list[dict[str, Any]] = []
+        for g in groups:
+            buckets = []
+            for b in g.get("buckets") or []:
+                frac = b.get("remaining_fraction")
+                pct = int(round(float(frac) * 100)) if frac is not None else None
+                buckets.append(
+                    {
+                        "id": b.get("id", ""),
+                        "name": b.get("name", ""),
+                        "window": b.get("window", ""),
+                        "percent": pct,
+                        "resetTime": b.get("reset_time", ""),
+                        "description": b.get("description", ""),
+                    }
+                )
+            parsed.append(
+                {
+                    "name": g.get("name", ""),
+                    "description": g.get("description", ""),
+                    "buckets": buckets,
+                }
+            )
+        return parsed
+    except Exception:
+        return []
+
+
+def clean_conversation_async(conversation_id: str | None) -> None:
+    if not conversation_id:
+        return
+    agy = find_agy_executable()
+    if not agy:
+        return
+
+    def _run() -> None:
+        try:
+            subprocess.run(
+                [agy, "conversations", "clean", "--yes", conversation_id],
+                capture_output=True,
+                timeout=15,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="QuickChatClean").start()
+
+
+def _parse_data_url(data_url: str) -> tuple[str, bytes] | None:
+    if not data_url.startswith("data:") or ";base64," not in data_url:
+        return None
+    header, b64 = data_url.split(";base64,", 1)
+    mime = header[5:].strip() or "image/png"
+    try:
+        return mime, base64.b64decode(b64)
+    except Exception:
+        return None
+
+
+def _save_temp_images(images: list[dict[str, Any]]) -> list[Path]:
+    saved: list[Path] = []
+    if not images:
+        return saved
+    scratch = get_scratch_dir()
+    ts = int(time.time() * 1000)
+    for idx, img in enumerate(images):
+        parsed = _parse_data_url(str(img.get("dataUrl") or ""))
+        if not parsed:
+            continue
+        mime, raw = parsed
+        ext = "png"
+        if "jpeg" in mime or "jpg" in mime:
+            ext = "jpg"
+        elif "webp" in mime:
+            ext = "webp"
+        elif "gif" in mime:
+            ext = "gif"
+        out_path = scratch / f"paste_{ts}_{idx}.{ext}"
+        out_path.write_bytes(raw)
+        saved.append(out_path)
+    return saved
+
+
+@dataclass
+class PresetSession:
+    preset_id: str
+    model: str
+    proc: subprocess.Popen[str]
+    conversation_id: str | None = None
+    first_turn_sent: bool = False
+    warming: bool = False
+    warm_done: threading.Event = field(default_factory=threading.Event)
+    busy: bool = False
+    current_message_id: str | None = None
+    turn_start_time: float = 0.0
+    last_activity: float = field(default_factory=time.monotonic)
+    temp_files: list[Path] = field(default_factory=list)
+    stderr_lines: list[str] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class AgyBridge:
+    def __init__(
+        self,
+        emit_event: Callable[[dict[str, Any]], None],
+        idle_reclaim_minutes: int = 30,
+        auto_clean: bool = True,
+    ) -> None:
+        self._emit = emit_event
+        self._idle_reclaim_minutes = max(0, int(idle_reclaim_minutes))
+        self._auto_clean = auto_clean
+        self._sessions: dict[str, PresetSession] = {}
+        self._api_histories: dict[str, list[dict[str, Any]]] = {}
+        self._api_cancel: dict[str, threading.Event] = {}
+        self._lock = threading.Lock()
+        self._stop_reaper = threading.Event()
+        threading.Thread(target=self._reaper_loop, daemon=True, name="QuickChatReaper").start()
+
+    def configure(self, idle_reclaim_minutes: int, auto_clean: bool) -> None:
+        self._idle_reclaim_minutes = max(0, int(idle_reclaim_minutes))
+        self._auto_clean = auto_clean
+
+    def _reaper_loop(self) -> None:
+        while not self._stop_reaper.wait(timeout=60.0):
+            minutes = self._idle_reclaim_minutes
+            if minutes <= 0:
+                continue
+            cutoff = time.monotonic() - (minutes * 60.0)
+            to_reap: list[PresetSession] = []
+            with self._lock:
+                for pid, sess in list(self._sessions.items()):
+                    if not sess.busy and not sess.warming and sess.last_activity < cutoff:
+                        to_reap.append(self._sessions.pop(pid))
+            for sess in to_reap:
+                self._terminate_session(sess, auto_clean=self._auto_clean)
+                self._emit(
+                    {
+                        "type": "status",
+                        "presetId": sess.preset_id,
+                        "statusText": "idle",
+                    }
+                )
+
+    def _start_session(self, preset_id: str, model: str) -> PresetSession:
+        agy = find_agy_executable()
+        if not agy:
+            raise RuntimeError("找不到 agy.exe，請確認已安裝 Antigravity CLI。")
+
+        cmd = [
+            agy,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+        ]
+        if model:
+            cmd.extend(["--model", model])
+            if model.endswith("-low"):
+                cmd.extend(["--effort", "low"])
+
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(get_scratch_dir()),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            env=env,
+            creationflags=CREATE_NO_WINDOW,
+        )
+
+        session = PresetSession(preset_id=preset_id, model=model, proc=proc)
+        threading.Thread(
+            target=self._read_stderr,
+            args=(session,),
+            daemon=True,
+            name=f"AgyStderr-{preset_id}",
+        ).start()
+        threading.Thread(
+            target=self._read_stdout,
+            args=(session,),
+            daemon=True,
+            name=f"AgyStdout-{preset_id}",
+        ).start()
+        return session
+
+    def _read_stderr(self, session: PresetSession) -> None:
+        if not session.proc.stderr:
+            return
+        try:
+            for line in session.proc.stderr:
+                cleaned = line.strip()
+                if cleaned:
+                    session.stderr_lines.append(cleaned)
+                    if len(session.stderr_lines) > 30:
+                        session.stderr_lines.pop(0)
+        except Exception:
+            pass
+
+    def _read_stdout(self, session: PresetSession) -> None:
+        if not session.proc.stdout:
+            return
+        try:
+            for raw_line in session.proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                ev_type = event.get("event")
+                if ev_type == "init":
+                    cid = event.get("conversation_id")
+                    if cid:
+                        session.conversation_id = cid
+                elif ev_type == "step_update":
+                    su = event.get("step_update") or {}
+                    cid = su.get("conversation_id")
+                    if cid:
+                        session.conversation_id = cid
+                    if session.warming:
+                        continue
+                    if su.get("step_type") == "agent_response":
+                        delta = su.get("text_delta")
+                        if delta:
+                            session.last_activity = time.monotonic()
+                            self._emit(
+                                {
+                                    "type": "delta",
+                                    "presetId": session.preset_id,
+                                    "messageId": session.current_message_id,
+                                    "text": delta,
+                                }
+                            )
+                elif ev_type == "result":
+                    res = event.get("result") or {}
+                    cid = res.get("conversation_id")
+                    if cid:
+                        session.conversation_id = cid
+                    session.last_activity = time.monotonic()
+                    if session.warming:
+                        session.warming = False
+                        session.busy = False
+                        session.warm_done.set()
+                        self._emit(
+                            {
+                                "type": "status",
+                                "presetId": session.preset_id,
+                                "statusText": "warm",
+                            }
+                        )
+                        continue
+
+                    status = res.get("status")
+                    msg_id = session.current_message_id
+                    elapsed = (
+                        round(time.perf_counter() - session.turn_start_time, 2)
+                        if session.turn_start_time > 0
+                        else res.get("duration_seconds")
+                    )
+                    session.busy = False
+                    session.current_message_id = None
+                    session.turn_start_time = 0.0
+
+                    if status == "SUCCESS":
+                        usage = res.get("usage") or {}
+                        self._emit(
+                            {
+                                "type": "done",
+                                "presetId": session.preset_id,
+                                "messageId": msg_id,
+                                "text": res.get("response", ""),
+                                "durationSeconds": elapsed,
+                                "totalTokens": usage.get("total_tokens"),
+                            }
+                        )
+                    else:
+                        err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
+                        self._emit(
+                            {
+                                "type": "error",
+                                "presetId": session.preset_id,
+                                "messageId": msg_id,
+                                "error": err_msg,
+                            }
+                        )
+        except Exception:
+            pass
+        finally:
+            if session.warming:
+                session.warming = False
+                session.warm_done.set()
+            if session.busy and session.current_message_id:
+                msg_id = session.current_message_id
+                session.busy = False
+                session.current_message_id = None
+                err_tail = "\n".join(session.stderr_lines[-5:]).strip()
+                self._emit(
+                    {
+                        "type": "error",
+                        "presetId": session.preset_id,
+                        "messageId": msg_id,
+                        "error": err_tail or "背景 agy 程序意外中斷，請再試一次。",
+                    }
+                )
+
+    def _build_initial_instructions(self, system_prompt: str) -> str:
+        parts = [
+            "[Quick Chat Mode Instructions]\n"
+            "You are running inside a pure-chat quick window. Reply directly, concisely, and helpfully "
+            "without executing shell commands or editing files. Only use view_file if the user attaches a local image path to inspect."
+        ]
+        if system_prompt.strip():
+            parts.append(f"[Persona / Theme Instructions]\n{system_prompt.strip()}")
+        return "\n\n".join(parts)
+
+    def prewarm(self, preset_id: str, system_prompt: str, model: str) -> None:
+        def _worker() -> None:
+            with self._lock:
+                existing = self._sessions.get(preset_id)
+                if existing and existing.proc.poll() is None and existing.model == model:
+                    return
+                try:
+                    session = self._start_session(preset_id, model)
+                except Exception:
+                    return
+                self._sessions[preset_id] = session
+
+            with session.lock:
+                if session.first_turn_sent or session.proc.poll() is not None or not session.proc.stdin:
+                    return
+                session.warming = True
+                session.busy = True
+                session.first_turn_sent = True
+                session.last_activity = time.monotonic()
+                session.warm_done.clear()
+                self._emit(
+                    {
+                        "type": "status",
+                        "presetId": preset_id,
+                        "statusText": "warming",
+                    }
+                )
+                init_text = (
+                    self._build_initial_instructions(system_prompt)
+                    + "\n\n[Init]\nAcknowledge these instructions with the single word: OK"
+                )
+                try:
+                    envelope = {"event": "user", "message": {"content": init_text}}
+                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+                    session.proc.stdin.flush()
+                except Exception:
+                    session.warming = False
+                    session.busy = False
+                    session.warm_done.set()
+
+        threading.Thread(target=_worker, daemon=True, name=f"AgyPrewarm-{preset_id}").start()
+
+    def _send_via_gemini_api(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        system_prompt: str,
+        api_key: str,
+        images: list[dict[str, Any]],
+    ) -> None:
+        cancel_ev = threading.Event()
+        self._api_cancel[preset_id] = cancel_ev
+        history = self._api_histories.setdefault(preset_id, [])
+
+        user_parts: list[dict[str, Any]] = []
+        for img in images:
+            parsed = _parse_data_url(str(img.get("dataUrl") or ""))
+            if parsed:
+                mime, raw = parsed
+                user_parts.append(
+                    {"inlineData": {"mimeType": mime, "data": base64.b64encode(raw).decode("ascii")}}
+                )
+        if text.strip():
+            user_parts.append({"text": text})
+        history.append({"role": "user", "parts": user_parts})
+
+        def _stream() -> None:
+            t0 = time.perf_counter()
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                "gemini-2.5-flash:streamGenerateContent?alt=sse"
+            )
+            body: dict[str, Any] = {
+                "contents": history,
+                "generationConfig": {"temperature": 0.7},
+            }
+            if system_prompt.strip():
+                body["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
+
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key.strip(),
+                },
+                method="POST",
+            )
+            acc = []
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    for raw_line in resp:
+                        if cancel_ev.is_set():
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str or payload_str == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(payload_str)
+                        except json.JSONDecodeError:
+                            continue
+                        candidates = chunk.get("candidates") or []
+                        if not candidates:
+                            continue
+                        parts = (candidates[0].get("content") or {}).get("parts") or []
+                        for part in parts:
+                            delta = part.get("text")
+                            if delta:
+                                acc.append(delta)
+                                self._emit(
+                                    {
+                                        "type": "delta",
+                                        "presetId": preset_id,
+                                        "messageId": message_id,
+                                        "text": delta,
+                                    }
+                                )
+                full_text = "".join(acc)
+                if full_text:
+                    history.append({"role": "model", "parts": [{"text": full_text}]})
+                self._emit(
+                    {
+                        "type": "done",
+                        "presetId": preset_id,
+                        "messageId": message_id,
+                        "text": full_text,
+                        "durationSeconds": round(time.perf_counter() - t0, 2),
+                    }
+                )
+            except urllib.error.HTTPError as err:
+                err_body = err.read().decode("utf-8", errors="replace")[:300]
+                if history and history[-1].get("role") == "user":
+                    history.pop()
+                self._emit(
+                    {
+                        "type": "error",
+                        "presetId": preset_id,
+                        "messageId": message_id,
+                        "error": f"Gemini API 錯誤 ({err.code})：{err_body}",
+                    }
+                )
+            except Exception as exc:
+                if history and history[-1].get("role") == "user":
+                    history.pop()
+                self._emit(
+                    {
+                        "type": "error",
+                        "presetId": preset_id,
+                        "messageId": message_id,
+                        "error": f"Gemini API 連線失敗：{exc}",
+                    }
+                )
+
+        threading.Thread(target=_stream, daemon=True, name=f"GeminiApi-{preset_id}").start()
+
+    def send_message(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        system_prompt: str,
+        model: str,
+        auto_clean: bool = True,
+        gemini_api_key: str = "",
+        images: list[dict[str, Any]] | None = None,
+    ) -> None:
+        img_list = images or []
+        if gemini_api_key and gemini_api_key.strip():
+            self._send_via_gemini_api(preset_id, message_id, text, system_prompt, gemini_api_key, img_list)
+            return
+
+        def _dispatch() -> None:
+            try:
+                with self._lock:
+                    session = self._sessions.get(preset_id)
+                    need_new = (
+                        session is None
+                        or session.proc.poll() is not None
+                        or session.model != model
+                    )
+                    if need_new:
+                        if session is not None:
+                            self._terminate_session(session, auto_clean=auto_clean)
+                        session = self._start_session(preset_id, model)
+                        self._sessions[preset_id] = session
+
+                if session.warming:
+                    session.warm_done.wait(timeout=20.0)
+
+                saved_paths = _save_temp_images(img_list)
+
+                with session.lock:
+                    if session.busy:
+                        self._emit(
+                            {
+                                "type": "error",
+                                "presetId": preset_id,
+                                "messageId": message_id,
+                                "error": "目前這個主題仍在回覆中，請稍候或先點擊停止。",
+                            }
+                        )
+                        return
+
+                    session.temp_files.extend(saved_paths)
+                    user_block = text
+                    if saved_paths:
+                        img_lines = "\n".join(f"- {p}" for p in saved_paths)
+                        user_block = (
+                            f"使用者附上了以下本機圖片，請先使用 view_file 檢視圖片內容再回答：\n{img_lines}\n\n"
+                            f"{text}"
+                        )
+
+                    if not session.first_turn_sent:
+                        payload_text = (
+                            self._build_initial_instructions(system_prompt)
+                            + f"\n\n[User Message]\n{user_block}"
+                        )
+                        session.first_turn_sent = True
+                    else:
+                        payload_text = user_block
+
+                    session.busy = True
+                    session.current_message_id = message_id
+                    session.turn_start_time = time.perf_counter()
+                    session.last_activity = time.monotonic()
+
+                    if not session.proc.stdin:
+                        session.busy = False
+                        raise RuntimeError("無法寫入 agy 串流管道。")
+
+                    envelope = {"event": "user", "message": {"content": payload_text}}
+                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+                    session.proc.stdin.flush()
+            except Exception as exc:
+                self._emit(
+                    {
+                        "type": "error",
+                        "presetId": preset_id,
+                        "messageId": message_id,
+                        "error": str(exc),
+                    }
+                )
+
+        threading.Thread(target=_dispatch, daemon=True, name=f"AgySend-{preset_id}").start()
+
+    def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
+        session.busy = False
+        session.warming = False
+        session.warm_done.set()
+        session.current_message_id = None
+        cid = session.conversation_id
+        for tmp_file in session.temp_files:
+            try:
+                if tmp_file.exists():
+                    tmp_file.unlink()
+            except Exception:
+                pass
+        session.temp_files.clear()
+        try:
+            if session.proc.stdin:
+                session.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if session.proc.poll() is None:
+                session.proc.terminate()
+                try:
+                    session.proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    session.proc.kill()
+        except Exception:
+            pass
+        if auto_clean and cid:
+            clean_conversation_async(cid)
+
+    def stop_generation(self, preset_id: str, auto_clean: bool = True) -> None:
+        ev = self._api_cancel.get(preset_id)
+        if ev:
+            ev.set()
+        with self._lock:
+            session = self._sessions.pop(preset_id, None)
+        if session:
+            self._terminate_session(session, auto_clean=auto_clean)
+
+    def clear_session(self, preset_id: str, auto_clean: bool = True) -> None:
+        self._api_histories.pop(preset_id, None)
+        self.stop_generation(preset_id, auto_clean=auto_clean)
+
+    def cleanup_all(self, auto_clean: bool = True) -> None:
+        self._stop_reaper.set()
+        for ev in self._api_cancel.values():
+            ev.set()
+        self._api_histories.clear()
+        with self._lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for session in sessions:
+            self._terminate_session(session, auto_clean=auto_clean)

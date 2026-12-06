@@ -1,0 +1,272 @@
+export type ThemeSkin =
+  | 'midnight'
+  | 'sakura-night'
+  | 'cyberpunk'
+  | 'matcha'
+  | 'espresso'
+  | 'aurora'
+  | 'sakura-light'
+  | 'nordic'
+  | 'cream'
+  | 'mint-breeze'
+  | 'lavender-mist'
+  | 'sunset-peach'
+
+export interface SkinMeta {
+  id: ThemeSkin
+  name: string
+  subtitle: string
+  previewBg: string
+  previewAccent: string
+  previewAccent2: string
+  isLight: boolean
+}
+
+export const THEME_SKINS: SkinMeta[] = [
+  // 暗色系 (Dark)
+  {
+    id: 'midnight',
+    name: '午夜藍調',
+    subtitle: '沉穩冷冽・極簡深色',
+    previewBg: '#0E1117',
+    previewAccent: '#60A5FA',
+    previewAccent2: '#818CF8',
+    isLight: false,
+  },
+  {
+    id: 'sakura-night',
+    name: '夜櫻微醺',
+    subtitle: '暮紫深空・微光粉櫻',
+    previewBg: '#140E16',
+    previewAccent: '#F472B6',
+    previewAccent2: '#FDA4AF',
+    isLight: false,
+  },
+  {
+    id: 'cyberpunk',
+    name: '賽博龐克',
+    subtitle: '霓虹青紫・夜城電馭',
+    previewBg: '#090912',
+    previewAccent: '#00F0FF',
+    previewAccent2: '#FF2A85',
+    isLight: false,
+  },
+  {
+    id: 'matcha',
+    name: '抹茶靜謐',
+    subtitle: '森墨護眼・翡翠柔光',
+    previewBg: '#0E1411',
+    previewAccent: '#4ADE80',
+    previewAccent2: '#2DD4BF',
+    isLight: false,
+  },
+  {
+    id: 'espresso',
+    name: '焦糖拿鐵',
+    subtitle: '暖烘深焙・琥珀微金',
+    previewBg: '#14100E',
+    previewAccent: '#F59E0B',
+    previewAccent2: '#FB923C',
+    isLight: false,
+  },
+  {
+    id: 'aurora',
+    name: '深海極光',
+    subtitle: '極夜靛海・青紫極光',
+    previewBg: '#0A0F18',
+    previewAccent: '#2DD4BF',
+    previewAccent2: '#818CF8',
+    isLight: false,
+  },
+  // 亮色系 (Light)
+  {
+    id: 'sakura-light',
+    name: '春櫻粉白',
+    subtitle: '柔和花瓣・清透淺粉',
+    previewBg: '#FFF7FA',
+    previewAccent: '#EC4899',
+    previewAccent2: '#F9A8D4',
+    isLight: true,
+  },
+  {
+    id: 'nordic',
+    name: '北歐純白',
+    subtitle: '極淨紙感・俐落鈷藍',
+    previewBg: '#F7F8FA',
+    previewAccent: '#2563EB',
+    previewAccent2: '#60A5FA',
+    isLight: true,
+  },
+  {
+    id: 'cream',
+    name: '奶霜燕麥',
+    subtitle: '溫潤米紙・暖陶閱讀',
+    previewBg: '#FAF6F0',
+    previewAccent: '#D97706',
+    previewAccent2: '#F59E0B',
+    isLight: true,
+  },
+  {
+    id: 'mint-breeze',
+    name: '晴空薄荷',
+    subtitle: '冰川清透・湖水薄荷',
+    previewBg: '#F4FBF8',
+    previewAccent: '#0D9488',
+    previewAccent2: '#34D399',
+    isLight: true,
+  },
+  {
+    id: 'lavender-mist',
+    name: '薰衣草霧',
+    subtitle: '淡紫晨霧・溫柔鳶尾',
+    previewBg: '#F8F6FE',
+    previewAccent: '#7C3AED',
+    previewAccent2: '#A78BFA',
+    isLight: true,
+  },
+  {
+    id: 'sunset-peach',
+    name: '日落暖橘',
+    subtitle: '柔杏暖白・蜜桃珊瑚',
+    previewBg: '#FFF8F4',
+    previewAccent: '#EA580C',
+    previewAccent2: '#FB923C',
+    isLight: true,
+  },
+]
+
+export interface QuotaBucket {
+  id: string
+  name: string
+  window: string
+  percent: number | null
+  resetTime: string
+  description: string
+}
+
+export interface QuotaGroup {
+  name: string
+  description: string
+  buckets: QuotaBucket[]
+}
+
+export interface Preset {
+  id: string
+  name: string
+  icon: string
+  accent: string
+  description: string
+  systemPrompt: string
+  model: string
+  starters: string[]
+}
+
+export interface ImageAttachment {
+  id: string
+  dataUrl: string
+  name: string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  images?: ImageAttachment[]
+  streaming?: boolean
+  error?: boolean
+  durationSeconds?: number
+  totalTokens?: number
+  timestamp: number
+}
+
+export interface ModelOption {
+  slug: string
+  label: string
+}
+
+export interface AppSettings {
+  hotkey: string
+  translateHotkey: string
+  theme: ThemeSkin
+  alwaysOnTop: boolean
+  hideOnBlur: boolean
+  hideAfterCopy: boolean
+  autoSpeakWord: boolean
+  idleReclaimMinutes: number
+  launchAtLogin: boolean
+  defaultModel: string
+  autoCleanConversations: boolean
+  prewarmEnabled: boolean
+  geminiApiKey: string
+  activePresetId: string
+  presets: Preset[]
+}
+
+export interface StreamEventPayload {
+  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota'
+  presetId: string
+  messageId?: string
+  text?: string
+  error?: string
+  durationSeconds?: number
+  totalTokens?: number
+  statusText?: string
+  quota?: QuotaGroup[]
+}
+
+export interface HostActionPayload {
+  type: 'translateSelection'
+  text?: string
+}
+
+export interface PyWebViewApi {
+  get_initial_state: () => Promise<{
+    settings: AppSettings
+    models: ModelOption[]
+    quota: QuotaGroup[]
+    hotkeyActive: boolean
+    hotkeyError: string | null
+    translateHotkeyActive: boolean
+    translateHotkeyError: string | null
+  }>
+  send_message: (
+    presetId: string,
+    messageId: string,
+    text: string,
+    modelOverride: string,
+    images?: ImageAttachment[]
+  ) => Promise<{ ok: boolean; error?: string }>
+  stop_generation: (presetId: string) => Promise<{ ok: boolean }>
+  clear_session: (presetId: string) => Promise<{ ok: boolean }>
+  prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
+  save_settings: (settings: AppSettings) => Promise<{
+    ok: boolean
+    hotkeyActive: boolean
+    hotkeyError: string | null
+    translateHotkeyActive: boolean
+    translateHotkeyError: string | null
+    launchAtLogin: boolean
+  }>
+  preview_theme: (skinId: string) => Promise<void>
+  refresh_quota: () => Promise<QuotaGroup[]>
+  hide_window: () => Promise<void>
+  toggle_always_on_top: (value: boolean) => Promise<void>
+  open_login_terminal: () => Promise<void>
+  copy_text: (text: string) => Promise<void>
+  synthesize_speech: (
+    text: string,
+    lang?: string,
+    slow?: boolean
+  ) => Promise<{ ok: boolean; dataUrl?: string; voice?: string; error?: string }>
+}
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api: PyWebViewApi
+    }
+    __quickChatEvent?: (payload: StreamEventPayload) => void
+    __quickChatAction?: (payload: HostActionPayload) => void
+    __quickChatFocus?: () => void
+  }
+}

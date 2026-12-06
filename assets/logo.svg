@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1d2030"/>
+      <stop offset="100%" stop-color="#0c0d14"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="25%" cy="20%" r="60%">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="80%" cy="82%" r="55%">
+      <stop offset="0%" stop-color="#f472b6" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#f472b6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#bg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#glow1)"/>
+  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#glow2)"/>
+  <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="2"/>
+  <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity="0.96"/>
+  <path d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
+  <path d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+</svg>

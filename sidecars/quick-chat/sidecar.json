@@ -1,0 +1,7 @@
+{
+  "display_name": "Quick Chat (Alt+Space)",
+  "description": "Windows 全域熱鍵懸浮快速聊天視窗，支援多主題、反白翻譯、語音發音、貼圖提問與 /clear。",
+  "command": ".venv\\Scripts\\pythonw.exe",
+  "args": ["app.py"],
+  "restart_policy": "always"
+}
