@@ -409,7 +409,7 @@ function handleSave() {
         <div class="toggle-row" @click="draft.hideOnBlur = !draft.hideOnBlur">
           <div>
             <div class="toggle-title">取消置頂時點視窗外自動收起</div>
-            <div class="toggle-desc">像 Raycast 一樣，非釘選狀態下點回原本工作視窗即自動隱藏</div>
+            <div class="toggle-desc">非釘選狀態下點回原本工作視窗即自動隱藏，不干擾工作畫面</div>
           </div>
           <button type="button" class="switch" :class="{ on: draft.hideOnBlur }" role="switch" :aria-checked="draft.hideOnBlur">
             <span class="switch-thumb" />

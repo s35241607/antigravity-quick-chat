@@ -1155,7 +1155,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- Raycast Action Bar -->
+    <!-- Bottom Action Bar -->
     <footer class="action-bar">
       <div class="bar-left">
         <span
@@ -2081,7 +2081,7 @@ onUnmounted(() => {
   }
 }
 
-/* Raycast Bottom Action Bar */
+/* Bottom Action Bar */
 .action-bar {
   display: flex;
   align-items: center;

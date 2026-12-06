@@ -5,7 +5,7 @@
 <h1 align="center">Antigravity Quick Chat</h1>
 
 <p align="center">
-  <strong>Raycast 風格的 Windows 全域熱鍵懸浮 AI 聊天與翻譯小工具</strong><br/>
+  <strong>極簡現代化的 Windows 全域熱鍵懸浮 AI 聊天與翻譯小工具</strong><br/>
   零本機 Port ・ 不佔用 Antigravity 側邊欄 Conversations ・ 12 套暗／亮風格 ・ 微軟神經網路語音朗讀
 </p>
 
