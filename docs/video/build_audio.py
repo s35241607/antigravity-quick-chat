@@ -1,0 +1,311 @@
+"""Build the intro soundtrack: narration (Microsoft Edge neural TTS, the same engine
+Quick Chat uses), an original procedurally-composed music bed, and UI sound effects.
+
+It also writes timeline.js, stretching each scene of intro.html so it fits its narration.
+
+    uv run --no-project --with edge-tts --with numpy --with imageio-ffmpeg docs/video/build_audio.py
+
+Outputs (in this folder): timeline.js, soundtrack.wav
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+
+import edge_tts
+import imageio_ffmpeg
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+SR = 48000
+VOICE = "zh-TW-HsiaoChenNeural"
+RATE = "+12%"
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+# Minimum length of each scene (the animation needs this long) — see intro.html.
+BASE = [2.9, 3.4, 5.1, 4.2, 3.6, 3.4, 3.9]
+
+# (scene index, offset within scene, text). Scene 2 has two lines; the second one
+# lands on the "現在，只要一個熱鍵" title card (cue s2b).
+LINES = [
+    (0, 0.35, "這是 Antigravity Quick Chat。"),
+    (1, 0.15, "只想查個單字，卻要切視窗、開新對話？"),
+    (1, None, "現在，只要一個熱鍵。"),
+    (2, 0.15, "按下 Alt 加空白鍵，小窗立刻出現，翻譯馬上整理成卡片，還能直接朗讀。"),
+    (3, 0.35, "在任何地方反白文字，Alt、Shift、T，一鍵翻譯。"),
+    (4, 0.3, "十二套暗色與亮色風格，即點即換。"),
+    (5, 0.25, "零本機連接埠，待機幾乎不吃 CPU，額度一眼掌握。"),
+    (6, 1.0, "Antigravity Quick Chat。隨叫隨到，用完即走。"),
+]
+
+
+# ---------------------------------------------------------------- narration
+async def _tts(text: str, path: Path) -> None:
+    await edge_tts.Communicate(text=text, voice=VOICE, rate=RATE).save(str(path))
+
+
+def load_audio(path: Path) -> np.ndarray:
+    wav = path.with_suffix(".wav")
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", str(SR), str(wav)], check=True)
+    with wave.open(str(wav)) as w:
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+    # trim leading/trailing silence
+    idx = np.where(np.abs(data) > 0.01)[0]
+    return data[max(idx[0] - 240, 0): idx[-1] + 2400] if len(idx) else data
+
+
+def synth_voices(tmp: Path) -> list[np.ndarray]:
+    clips = []
+    for i, (_, _, text) in enumerate(LINES):
+        p = tmp / f"line{i}.mp3"
+        asyncio.run(_tts(text, p))
+        clips.append(load_audio(p))
+    return clips
+
+
+# ---------------------------------------------------------------- timeline
+def plan(clips: list[np.ndarray]):
+    scenes = list(BASE)
+    placements = []  # (scene, offset, clip)
+    cue_s2b = 2.5
+    for (sc, off, _), clip in zip(LINES, clips):
+        dur = len(clip) / SR
+        if off is None:  # second scene-2 line: right after the first, at least at the default cue
+            prev_end = placements[-1][1] + len(placements[-1][2]) / SR
+            off = max(2.5, prev_end + 0.3)
+            cue_s2b = off - 0.05
+        placements.append((sc, off, clip))
+        tail = 1.4 if sc == len(BASE) - 1 else 0.55
+        scenes[sc] = max(scenes[sc], off + dur + tail)
+    scenes = [round(s, 3) for s in scenes]
+    starts = np.concatenate([[0], np.cumsum(scenes)[:-1]])
+    return scenes, starts, placements, {"s2b": round(cue_s2b, 3)}
+
+
+# ---------------------------------------------------------------- synthesis helpers
+def t_axis(sec: float) -> np.ndarray:
+    return np.arange(int(sec * SR)) / SR
+
+
+def midi(n: float) -> float:
+    return 440.0 * 2 ** ((n - 69) / 12)
+
+
+def lowpass(x: np.ndarray, cutoff: float) -> np.ndarray:
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    return np.fft.irfft(X / np.sqrt(1 + (f / cutoff) ** 4), len(x))
+
+
+def highpass(x: np.ndarray, cutoff: float) -> np.ndarray:
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    r = (f / cutoff) ** 4
+    return np.fft.irfft(X * np.sqrt(r / (1 + r)), len(x))
+
+
+def add(buf: np.ndarray, sig: np.ndarray, at: float, gain: float = 1.0) -> None:
+    i = int(at * SR)
+    if i >= len(buf):
+        return
+    n = min(len(sig), len(buf) - i)
+    buf[i:i + n] += sig[:n] * gain
+
+
+rng = np.random.default_rng(7)
+
+
+# ---------------------------------------------------------------- music (original)
+# 100 BPM, Fmaj9 – G6 – Am9 – Em7, soft synth pad + pluck arpeggio + sub + light drums.
+BPM = 100
+BEAT = 60 / BPM
+BAR = 4 * BEAT
+CHORDS = [
+    (41, [53, 57, 60, 64, 67]),  # Fmaj9
+    (43, [55, 59, 62, 64, 69]),  # G6/9
+    (45, [57, 60, 64, 67, 71]),  # Am9
+    (40, [55, 59, 62, 64, 67]),  # Em7
+]
+
+
+def pad_note(freq: float, sec: float) -> np.ndarray:
+    t = t_axis(sec)
+    s = sum(np.sin(2 * np.pi * freq * d * t + rng.uniform(0, 6)) for d in (0.996, 1.0, 1.004))
+    s += 0.35 * sum(np.sin(2 * np.pi * 2 * freq * d * t) for d in (0.998, 1.002))
+    env = np.minimum(1, t / 0.6) * np.minimum(1, (sec - t) / 0.5)
+    return s * env
+
+
+def pluck(freq: float, sec: float = 0.9) -> np.ndarray:
+    t = t_axis(sec)
+    s = np.sin(2 * np.pi * freq * t) + 0.4 * np.sin(4 * np.pi * freq * t) * np.exp(-t * 9) + 0.15 * np.sin(6 * np.pi * freq * t) * np.exp(-t * 14)
+    return s * np.exp(-t * 4.5) * np.minimum(1, t / 0.004)
+
+
+def kick() -> np.ndarray:
+    t = t_axis(0.45)
+    f = 45 + 85 * np.exp(-t * 28)
+    return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 7.5)
+
+
+def hat() -> np.ndarray:
+    t = t_axis(0.08)
+    return highpass(rng.standard_normal(len(t)), 7000) * np.exp(-t * 60)
+
+
+def snare() -> np.ndarray:
+    t = t_axis(0.25)
+    n = lowpass(highpass(rng.standard_normal(len(t)), 1500), 8000) * np.exp(-t * 22)
+    return n + 0.5 * np.sin(2 * np.pi * 190 * t) * np.exp(-t * 30)
+
+
+def music(total: float, drums_from: float, drums_to: float) -> np.ndarray:
+    buf_pad = np.zeros(int((total + 3) * SR))
+    buf_pl = np.zeros_like(buf_pad)
+    buf_bass = np.zeros_like(buf_pad)
+    buf_dr = np.zeros_like(buf_pad)
+    n_bars = int(np.ceil(total / BAR)) + 1
+    k, h, sn = kick(), hat(), snare()
+    for b in range(n_bars):
+        t0 = b * BAR
+        root, notes = CHORDS[b % 4]
+        for n in notes:
+            add(buf_pad, pad_note(midi(n), BAR + 0.6), t0, 0.06)
+        add(buf_bass, pad_note(midi(root), BAR), t0, 0.22)
+        arp = [notes[i] + 12 for i in (0, 2, 4, 3, 1, 3, 2, 4)]
+        for i, n in enumerate(arp):
+            add(buf_pl, pluck(midi(n)), t0 + i * BEAT / 2, 0.11 if i % 2 == 0 else 0.07)
+        for beat in range(4):
+            tb = t0 + beat * BEAT
+            if drums_from <= tb < drums_to:
+                if beat in (0, 2):
+                    add(buf_dr, k, tb, 0.55)
+                if beat in (1, 3):
+                    add(buf_dr, sn, tb, 0.13)
+                add(buf_dr, h, tb + BEAT / 2, 0.06)
+                add(buf_dr, h, tb, 0.03)
+    pad = lowpass(buf_pad, 2200)
+    out = pad + lowpass(buf_pl, 5000) + lowpass(buf_bass, 300) + buf_dr
+    return out[: int(total * SR)]
+
+
+# ---------------------------------------------------------------- sound effects
+def sfx_click() -> np.ndarray:
+    t = t_axis(0.05)
+    return (lowpass(rng.standard_normal(len(t)), 5000) * 0.6 + np.sin(2 * np.pi * 1800 * t)) * np.exp(-t * 140)
+
+
+def sfx_tick() -> np.ndarray:
+    t = t_axis(0.06)
+    return np.sin(2 * np.pi * 2600 * t) * np.exp(-t * 90)
+
+
+def sfx_pop() -> np.ndarray:
+    t = t_axis(0.35)
+    f = 300 + 600 * np.exp(-t * 18)
+    return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 12)
+
+
+def sfx_blip(n: int) -> np.ndarray:
+    return pluck(midi(76 + n), 0.5) * 0.8
+
+
+def sfx_whoosh(sec: float = 0.6) -> np.ndarray:
+    t = t_axis(sec)
+    env = np.sin(np.pi * t / sec) ** 2
+    return lowpass(highpass(rng.standard_normal(len(t)), 600), 4000) * env
+
+
+def sfx_riser(sec: float = 1.6) -> np.ndarray:
+    t = t_axis(sec)
+    noise = highpass(rng.standard_normal(len(t)), 900) * (t / sec) ** 2.5
+    tone = np.sin(2 * np.pi * np.cumsum(220 + 660 * (t / sec) ** 2) / SR) * (t / sec) ** 2 * 0.3
+    return noise * 0.5 + tone
+
+
+def sfx_impact() -> np.ndarray:
+    t = t_axis(1.4)
+    boom = np.sin(2 * np.pi * np.cumsum(38 + 60 * np.exp(-t * 10)) / SR) * np.exp(-t * 3)
+    return boom + lowpass(rng.standard_normal(len(t)), 900) * np.exp(-t * 9) * 0.4
+
+
+def sfx_chime() -> np.ndarray:
+    out = np.zeros(int(1.6 * SR))
+    for i, n in enumerate((76, 81, 83, 88)):
+        add(out, pluck(midi(n), 1.4) * 0.5, i * 0.07)
+    return out
+
+
+def effects(total: float, st, cue) -> np.ndarray:
+    buf = np.zeros(int(total * SR))
+    s1, s2, s3, s4, s5, s6, s7 = st
+    add(buf, sfx_chime(), s1 + 0.15, 0.35)
+    for i in range(4):  # strike-throughs
+        add(buf, sfx_tick(), s2 + cue["s2b"] - 0.9 + i * 0.1, 0.18)
+    add(buf, sfx_impact(), s2 + cue["s2b"], 0.45)
+    add(buf, sfx_riser(1.4), s3 + 0.5 - 1.4, 0.18)
+    add(buf, sfx_click(), s3 + 0.5, 0.5); add(buf, sfx_click(), s3 + 0.58, 0.5)
+    add(buf, sfx_whoosh(0.5), s3 + 0.95, 0.25); add(buf, sfx_pop(), s3 + 1.1, 0.35)
+    add(buf, sfx_click(), s3 + 1.75, 0.25); add(buf, sfx_click(), s3 + 2.0, 0.25)
+    add(buf, sfx_tick(), s3 + 2.35, 0.25)
+    for i in range(3):
+        add(buf, sfx_blip(i * 2), s3 + 2.98 + i * 0.16, 0.22)
+    add(buf, sfx_whoosh(0.6), s4 + 0.05, 0.18)
+    for i in range(3):
+        add(buf, sfx_click(), s4 + 2.4 + i * 0.07, 0.45)
+    add(buf, sfx_pop(), s4 + 2.8, 0.35)
+    add(buf, sfx_whoosh(0.5), s5, 0.18)
+    for i in range(1, 12):
+        add(buf, sfx_tick(), s5 + 0.55 + i * 0.23, 0.12)
+    for i in range(4):
+        add(buf, sfx_blip(i), s6 + 0.38 + i * 0.13, 0.16)
+    add(buf, sfx_click(), s7 + 0.45, 0.5)
+    add(buf, sfx_whoosh(0.5), s7 + 0.5, 0.2)
+    add(buf, sfx_chime(), s7 + 1.0, 0.4)
+    return buf
+
+
+# ---------------------------------------------------------------- mix
+def smooth(env: np.ndarray, sec: float) -> np.ndarray:
+    k = int(sec * SR)
+    c = np.cumsum(np.concatenate([np.zeros(k), env]))
+    return (c[k:] - c[:-k]) / k
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        clips = synth_voices(Path(td))
+    scenes, starts, placements, cues = plan(clips)
+    total = float(sum(scenes))
+
+    voice = np.zeros(int(total * SR))
+    for sc, off, clip in placements:
+        add(voice, clip / (np.max(np.abs(clip)) + 1e-9), starts[sc] + off, 0.8)
+
+    mus = music(total, drums_from=starts[2], drums_to=starts[6] + 0.3)
+    mus /= np.max(np.abs(mus)) + 1e-9
+    # duck the music under the narration
+    active = (np.abs(voice) > 0.02).astype(np.float32)
+    duck = 1 - 0.55 * np.clip(smooth(smooth(active, 0.25), 0.25) * 3, 0, 1)
+    fade = np.minimum(1, t_axis(total) / 1.2) * np.clip((total - t_axis(total)) / 2.0, 0, 1)
+    mix = voice + mus * 0.32 * duck * fade + effects(total, starts, cues)
+    mix = np.tanh(mix * 1.1) / np.tanh(1.1)
+    mix *= 0.89 / (np.max(np.abs(mix)) + 1e-9)
+
+    stereo = np.stack([mix, mix], axis=1)
+    with wave.open(str(HERE / "soundtrack.wav"), "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR)
+        w.writeframes((stereo * 32767).astype(np.int16).tobytes())
+
+    (HERE / "timeline.js").write_text(
+        "// Generated by build_audio.py: scene lengths fitted to the narration.\n"
+        f"window.TIMELINE = {json.dumps({'scenes': scenes, 'cues': cues})};\n", encoding="utf-8")
+    print("scenes:", scenes, "cues:", cues, f"total {total:.2f}s")
+
+
+if __name__ == "__main__":
+    main()

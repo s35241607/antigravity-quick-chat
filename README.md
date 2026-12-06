@@ -20,9 +20,16 @@
 
 ## 操作示範 Demo
 
+https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
+
+<p align="center"><sub>🔊 1080p / 60fps，含中文旁白與配樂（請開啟聲音）・ 動畫原始碼：<a href="docs/video/intro.html">docs/video/intro.html</a>（HTML 動態排版，<code>build_audio.py</code> 產生配音配樂、<code>render.py</code> 輸出影片）</sub></p>
+
+<details>
+<summary>無聲動畫版（自動播放）</summary>
 <p align="center">
-  <img src="docs/demo.webp" alt="Antigravity Quick Chat Demo Walkthrough" width="800" />
+  <img src="docs/demo.webp" alt="Antigravity Quick Chat 產品介紹動畫" width="800" />
 </p>
+</details>
 
 > 按下 **`Alt + Space`** 隨時喚出懸浮小窗，輸入問題或反白文字按 **`Alt + Shift + T`** 一鍵翻譯，用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
 
@@ -117,7 +124,8 @@ antigravity-quick-chat/
 ├── plugin.json                  # Antigravity Plugin 描述檔
 ├── install.ps1                  # Windows 一鍵部署與環境安裝腳本
 ├── assets/logo.svg              # Plugin 圖示
-├── docs/                        # README 示範動圖與截圖
+├── docs/                        # README 示範動畫與截圖
+│   └── video/                   # 產品介紹動畫（intro.html）、配音配樂（build_audio.py）與輸出腳本（render.py）
 └── sidecars/quick-chat/
     ├── sidecar.json             # Antigravity Sidecar 定義（相對路徑）
     ├── app.py                   # pywebview 懸浮視窗、系統匣與 JS Bridge

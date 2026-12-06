@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<title>Antigravity Quick Chat — Intro</title>
+<!--
+  Motion-graphics product intro for the README.
+  Every frame is a pure function of time: render(t) sets all styles,
+  so render.py can step through it frame by frame deterministically.
+  Open this file in a browser to preview it live (it plays on a loop).
+-->
+<style>
+  :root {
+    --display: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', system-ui, sans-serif;
+    --sans: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', system-ui, sans-serif;
+    --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+    --blue: #60a5fa;
+    --pink: #f472b6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 720px; overflow: hidden; background: #0b0d14; }
+  body { font-family: var(--sans); color: #eef2f8; -webkit-font-smoothing: antialiased; }
+  #stage { position: relative; width: 1280px; height: 720px; overflow: hidden; background: #0b0d14; }
+  .abs { position: absolute; will-change: transform, opacity; }
+  .center { left: 50%; top: 50%; }
+
+  /* ---------- background ---------- */
+  .blob { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .55; }
+  #blobA { width: 620px; height: 620px; background: radial-gradient(circle, rgba(96,165,250,.55), transparent 70%); }
+  #blobB { width: 560px; height: 560px; background: radial-gradient(circle, rgba(244,114,182,.45), transparent 70%); }
+  #grid {
+    position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+                      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: radial-gradient(70% 70% at 50% 50%, #000 30%, transparent 100%);
+  }
+  #vignette { position: absolute; inset: 0; background: radial-gradient(90% 90% at 50% 50%, transparent 55%, rgba(0,0,0,.55)); pointer-events: none; }
+
+  /* ---------- typography ---------- */
+  .h-xl { font-family: var(--display); font-weight: 700; font-size: 64px; letter-spacing: -1.5px; white-space: nowrap; }
+  .h-lg { font-family: var(--display); font-weight: 700; font-size: 50px; letter-spacing: -1px; white-space: nowrap; }
+  .h-md { font-family: var(--display); font-weight: 600; font-size: 30px; white-space: nowrap; }
+  .muted { color: #9aa7bd; }
+  .grad { background: linear-gradient(90deg, #93c5fd, #c4b5fd 45%, #f9a8d4); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .word { display: inline-block; will-change: transform, opacity; }
+
+  /* ---------- keycaps ---------- */
+  .keys { display: flex; align-items: center; gap: 14px; transform: translate(-50%, -50%); }
+  .kc {
+    min-width: 78px; height: 74px; padding: 0 22px; border-radius: 16px;
+    display: flex; align-items: center; justify-content: center;
+    font: 600 26px var(--sans); color: #eef2f8;
+    background: linear-gradient(180deg, #2a3142, #1a1f2c);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: 0 6px 0 #0d1018, 0 14px 30px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.12);
+    will-change: transform, box-shadow;
+  }
+  .kc.wide { min-width: 190px; }
+  .plus { font: 500 30px var(--sans); color: #65728a; }
+  .keys.sm .kc { min-width: 46px; height: 42px; padding: 0 12px; font-size: 16px; border-radius: 10px; box-shadow: 0 4px 0 #0d1018, 0 8px 18px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.12); }
+  .keys.sm .kc.wide { min-width: 100px; }
+  .keys.sm .plus { font-size: 18px; }
+  .keys.sm { gap: 8px; }
+
+  /* ---------- problem chips ---------- */
+  .chip { display: inline-flex; align-items: center; gap: 10px; padding: 12px 20px; border-radius: 14px; background: rgba(148,163,184,.1); border: 1px solid rgba(148,163,184,.18); font: 600 26px var(--sans); color: #cbd5e1; position: relative; }
+  .chip .strike { position: absolute; left: 10px; right: 10px; top: 50%; height: 3px; border-radius: 2px; background: #f87171; transform-origin: left center; transform: scaleX(0); }
+  .arrow { font: 400 26px var(--sans); color: #65728a; }
+
+  /* ---------- Quick Chat window mock ---------- */
+  .qc {
+    --bg-root: #140e16; --bg-surface: #1c1420; --bg-elevated: #261b2c; --bg-user: #2c1d32;
+    --border: rgba(249,168,212,.12); --border-strong: rgba(249,168,212,.24);
+    --tx1: #faf0f6; --tx2: #bfa3b6; --tx3: #82677a; --acc: #f472b6; --acc2: #fda4af; --acc-soft: rgba(244,114,182,.16);
+    --kbd: rgba(249,168,212,.1);
+    position: absolute; width: 760px; border-radius: 18px; overflow: hidden;
+    background: var(--bg-root); color: var(--tx1);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 40px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.4);
+    font-family: var(--sans);
+  }
+  .qc::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 180px; background: radial-gradient(70% 100% at 50% 0%, var(--acc-soft), transparent 100%); pointer-events: none; }
+  .qc-head { position: relative; display: flex; align-items: center; gap: 4px; height: 50px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 10px; font: 600 14px var(--sans); color: var(--tx2); }
+  .tab.on { background: var(--acc-soft); color: var(--tx1); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .tab svg { width: 15px; height: 15px; }
+  .tab.on svg { color: var(--acc); }
+  .sp { flex: 1; }
+  .model { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--bg-surface); border: 1px solid var(--border); font: 600 13px var(--sans); color: var(--tx1); }
+  .model i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 8px #4ade80; }
+  .model b { color: #4ade80; font-weight: 700; }
+  .hicons { display: flex; gap: 6px; margin-left: 8px; }
+  .hicons span { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--tx2); }
+  .hicons span.on { background: var(--acc-soft); color: var(--acc); }
+  .hicons svg { width: 15px; height: 15px; }
+  .qc-body { position: relative; padding: 16px 20px 8px; height: 352px; overflow: hidden; }
+  .ubub { margin-left: auto; width: fit-content; padding: 9px 16px; border-radius: 14px; background: var(--bg-user); border: 1px solid var(--border); font: 600 16px var(--sans); }
+  .acard { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--bg-surface); border: 1px solid var(--border); }
+  .ahead { display: flex; align-items: center; gap: 8px; font: 600 13px var(--sans); color: var(--tx2); margin-bottom: 8px; }
+  .ahead .ai { width: 22px; height: 22px; border-radius: 7px; background: var(--acc-soft); color: var(--acc); display: grid; place-items: center; font: 700 11px var(--sans); }
+  .ahead .ms { font: 12px var(--mono); color: var(--tx3); }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; margin: 0 0 7px 30px; border-radius: 11px; background: var(--bg-elevated); border: 1px solid var(--border); }
+  .row b { display: block; font: 700 16px var(--sans); color: var(--tx1); }
+  .row small { display: block; font: 13px var(--sans); color: var(--tx2); margin-top: 2px; }
+  .btns { display: flex; gap: 6px; }
+  .btn { height: 28px; min-width: 30px; padding: 0 8px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid var(--border); background: var(--bg-root); font: 12px var(--mono); color: var(--tx3); position: relative; }
+  .btn.txt { font: 600 12px var(--sans); color: var(--tx2); }
+  .btn svg { width: 14px; height: 14px; color: var(--tx2); }
+  .btn.spk.live { border-color: var(--acc); background: var(--acc-soft); }
+  .btn.spk.live svg { color: var(--acc); }
+  .ring { position: absolute; inset: -2px; border-radius: 10px; border: 2px solid var(--acc); opacity: 0; }
+  .note { margin: 6px 0 0 32px; font: 13.5px var(--sans); color: var(--tx2); }
+  .qc-comp { position: relative; margin: 0 14px; height: 50px; border-radius: 14px; border: 1.5px solid var(--border-strong); background: var(--bg-surface); display: flex; align-items: center; padding: 0 12px 0 16px; gap: 10px; }
+  .qc-comp .ph { color: var(--tx3); font-size: 15px; position: absolute; left: 48px; }
+  .qc-comp .typed { font-size: 16px; font-weight: 600; color: var(--tx1); }
+  .qc-comp .caret { width: 2px; height: 20px; background: var(--acc); }
+  .qc-comp .send { margin-left: auto; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--bg-elevated); color: var(--tx2); }
+  .qc-comp .send.on { background: var(--acc); color: #1b0d17; }
+  .qc-comp svg { width: 16px; height: 16px; }
+  .qc-foot { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; margin-top: 10px; border-top: 1px solid var(--border); font: 600 12px var(--sans); color: var(--tx2); }
+  .qc-foot i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; }
+  .qc-foot kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 5px; background: var(--kbd); border: 1px solid var(--border); color: var(--tx2); }
+  .qc-foot .r { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+
+  /* ---------- lower-third caption ---------- */
+  .cap { display: flex; align-items: center; gap: 14px; transform: translateX(-50%); white-space: nowrap; }
+  .cap .num { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font: 700 16px var(--mono); color: #0b0d14; background: linear-gradient(135deg, #93c5fd, #f9a8d4); }
+  .cap .t { font: 600 24px var(--display); color: #eef2f8; }
+  .cap .t em { font-style: normal; color: #9aa7bd; font-weight: 500; }
+
+  /* ---------- document (highlight-to-translate scene) ---------- */
+  #doc { width: 760px; border-radius: 16px; overflow: hidden; background: #ffffff; color: #1f2937; box-shadow: 0 40px 90px rgba(0,0,0,.55); }
+  #doc .bar { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: #f1f3f7; border-bottom: 1px solid #e5e7eb; }
+  #doc .bar i { width: 11px; height: 11px; border-radius: 50%; background: #d1d5db; }
+  #doc .bar .url { margin-left: 14px; flex: 1; height: 24px; border-radius: 7px; background: #fff; border: 1px solid #e5e7eb; font: 12px var(--mono); color: #9ca3af; display: flex; align-items: center; padding: 0 10px; }
+  #doc .content { padding: 30px 40px 36px; }
+  #doc h3 { font: 700 24px var(--display); color: #111827; margin-bottom: 14px; }
+  #doc p { font: 19px/1.75 Georgia, 'Times New Roman', serif; color: #374151; }
+  #selw { position: relative; display: inline-block; }
+  #selw .hl { position: absolute; left: -2px; top: 4px; bottom: 2px; width: 0; background: rgba(59,130,246,.28); border-radius: 3px; }
+  #pop { width: 470px; }
+  #pop .qc-body { height: auto; padding: 12px 14px 14px; }
+
+  /* ---------- cursor ---------- */
+  #cursor { width: 26px; height: 26px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.45)); }
+
+  /* ---------- theme cycler ---------- */
+  #win2 { width: 600px; }
+  #win2 .qc-body { height: 236px; }
+  .line { height: 10px; border-radius: 5px; background: var(--border-strong); margin: 10px 0 0 30px; }
+  .line.acc { background: linear-gradient(90deg, var(--acc), var(--acc2)); }
+  #tname { text-align: right; transform: translateY(-50%); }
+  #tname .n { font: 700 46px var(--display); letter-spacing: -.5px; }
+  #tname .s { font: 500 18px var(--sans); color: #9aa7bd; margin-top: 6px; }
+  #tcount { font: 600 15px var(--mono); color: #65728a; margin-top: 18px; }
+  .swatches { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+  .swatches span { width: 14px; height: 14px; border-radius: 50%; opacity: .35; }
+
+  /* ---------- feature cards ---------- */
+  .fcard { width: 270px; height: 210px; border-radius: 20px; padding: 24px; background: linear-gradient(180deg, rgba(30,36,50,.92), rgba(20,24,34,.92)); border: 1px solid rgba(148,163,184,.16); box-shadow: 0 24px 50px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.06); }
+  .fcard .big { font: 700 54px var(--display); letter-spacing: -1px; line-height: 1; }
+  .fcard .lbl { font: 700 20px var(--sans); margin-top: 18px; color: #eef2f8; }
+  .fcard .sub { font: 14px var(--sans); color: #9aa7bd; margin-top: 6px; }
+  .meter { height: 8px; border-radius: 4px; background: rgba(148,163,184,.15); margin-top: 14px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #34d399, #4ade80); }
+  .wave { display: flex; align-items: center; gap: 5px; height: 54px; }
+  .wave i { width: 7px; border-radius: 4px; background: linear-gradient(180deg, #f9a8d4, #c4b5fd); }
+
+  /* ---------- outro ---------- */
+  .url-pill { font: 500 18px var(--mono); color: #cbd5e1; padding: 10px 20px; border-radius: 12px; background: rgba(148,163,184,.08); border: 1px solid rgba(148,163,184,.18); white-space: nowrap; transform: translateX(-50%); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <!-- background -->
+  <div class="blob" id="blobA"></div>
+  <div class="blob" id="blobB"></div>
+  <div id="grid"></div>
+
+  <!-- ===== S1 intro ===== -->
+  <div class="abs center" id="s1logo" style="width:132px;height:132px;margin:-150px 0 0 -66px">
+    <svg viewBox="0 0 128 128" width="132" height="132">
+      <defs>
+        <linearGradient id="lbg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1d2030"/><stop offset="100%" stop-color="#0c0d14"/></linearGradient>
+        <radialGradient id="lg1" cx="25%" cy="20%" r="60%"><stop offset="0%" stop-color="#60a5fa" stop-opacity=".45"/><stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/></radialGradient>
+        <radialGradient id="lg2" cx="80%" cy="82%" r="55%"><stop offset="0%" stop-color="#f472b6" stop-opacity=".38"/><stop offset="100%" stop-color="#f472b6" stop-opacity="0"/></radialGradient>
+      </defs>
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lbg)"/>
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg1)"/>
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg2)"/>
+      <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="2"/>
+      <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity=".96"/>
+      <path id="star1" d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
+      <path id="star2" d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+    </svg>
+  </div>
+  <div class="abs h-xl" id="s1title" style="left:0;right:0;top:390px;text-align:center">
+    <span class="word">Antigravity</span> <span class="word">Quick</span> <span class="word grad">Chat</span>
+  </div>
+  <div class="abs h-md muted" id="s1sub" style="left:0;right:0;top:478px;text-align:center;font-weight:500">Windows 上隨叫隨到的 AI 懸浮小窗</div>
+
+  <!-- ===== S2 problem ===== -->
+  <div class="abs h-lg" id="s2a" style="left:0;right:0;top:220px;text-align:center">只是想查一個單字，</div>
+  <div class="abs" id="s2chips" style="left:0;right:0;top:330px;display:flex;justify-content:center;align-items:center;gap:16px">
+    <span class="chip" id="c1">切換視窗<i class="strike"></i></span><span class="arrow" id="a1">→</span>
+    <span class="chip" id="c2">開新對話<i class="strike"></i></span><span class="arrow" id="a2">→</span>
+    <span class="chip" id="c3">等它載入<i class="strike"></i></span><span class="arrow" id="a3">→</span>
+    <span class="chip" id="c4">側邊欄塞滿紀錄<i class="strike"></i></span>
+  </div>
+  <div class="abs h-xl" id="s2b" style="left:0;right:0;top:300px;text-align:center">現在，只要 <span class="grad">一個熱鍵</span>。</div>
+
+  <!-- ===== S3 summon ===== -->
+  <div class="abs center keys" id="k1">
+    <div class="kc" id="k1a">Alt</div><span class="plus">+</span><div class="kc wide" id="k1b">Space</div>
+  </div>
+
+  <div class="qc" id="win1" style="left:260px;top:48px">
+    <div class="qc-head">
+      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
+      <div class="sp"></div>
+      <div class="model"><i></i>G4 Hydrogen <b id="w1pct">78%</b></div>
+      <div class="hicons">
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.7-.7 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2A5.6 5.6 0 0 0 22 11.1C22 6.1 17.5 2 12 2"/></svg></span>
+        <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.8l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.8v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span>
+      </div>
+    </div>
+    <div class="qc-body">
+      <div class="ubub" id="w1u">傲慢</div>
+      <div class="acard" id="w1a">
+        <div class="ahead"><span class="ai">文A</span>翻譯 <span class="ms">2.1s</span></div>
+        <div class="row" id="w1r1"><div><b>arrogance</b><small>名詞 (n.)，傲慢、自大</small></div><div class="btns"><span class="btn spk" id="spk1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8"/></svg><i class="ring" id="ring1"></i><i class="ring" id="ring2"></i></span><span class="btn">0.75x</span><span class="btn txt">複製</span></div></div>
+        <div class="row" id="w1r2"><div><b>arrogant</b><small>形容詞 (adj.)，傲慢的、目中無人的</small></div><div class="btns"><span class="btn spk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6"/></svg></span><span class="btn">0.75x</span><span class="btn txt">複製</span></div></div>
+        <div class="row" id="w1r3"><div><b>haughty</b><small>形容詞 (adj.)，高傲、趾高氣揚的</small></div><div class="btns"><span class="btn spk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6"/></svg></span><span class="btn">0.75x</span><span class="btn txt">複製</span></div></div>
+        <div class="note" id="w1n">補充：口語最常用 arrogant；神態高高在上時用 haughty。</div>
+      </div>
+    </div>
+    <div class="qc-comp" id="w1comp">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--tx3)"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+      <span class="typed" id="w1typed"></span><span class="caret" id="w1caret"></span>
+      <span class="ph" id="w1ph">在「翻譯」快速提問，或 Ctrl+V 貼上截圖…</span>
+      <span class="send" id="w1send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+    </div>
+    <div class="qc-foot"><i></i>快取就緒 <kbd>Alt</kbd><kbd>Space</kbd><span class="r">複製 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> ｜ 朗讀 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> ｜ 隱藏 <kbd>Esc</kbd></span></div>
+  </div>
+
+  <div class="abs cap" id="cap1" style="left:640px;top:648px"><span class="num">1</span><span class="t">全域熱鍵秒開秒收 <em>・ 查詢結果即時成卡</em></span></div>
+
+  <!-- ===== S4 highlight translate ===== -->
+  <div class="abs" id="doc" style="left:120px;top:120px">
+    <div class="bar"><i></i><i></i><i></i><span class="url">blog.example.dev/why-i-built-my-own-tools</span></div>
+    <div class="content">
+      <h3>Why I Built My Own Tools</h3>
+      <p>Most of my favorite utilities started as weekend hacks. Stumbling onto the right one at the right moment feels like pure <span id="selw"><span class="hl" id="hl"></span>serendipity</span>, and that small delight is what keeps me building.</p>
+    </div>
+  </div>
+  <div class="abs keys sm" id="k2" style="left:0;top:0">
+    <div class="kc">Alt</div><span class="plus">+</span><div class="kc">Shift</div><span class="plus">+</span><div class="kc">T</div>
+  </div>
+  <div class="qc" id="pop" style="left:720px;top:300px">
+    <div class="qc-body">
+      <div class="ahead"><span class="ai">文A</span>翻譯 <span class="ms">1.4s</span></div>
+      <div class="row" style="margin-left:0"><div><b>serendipity</b><small>名詞 (n.)，意外的美好發現、機緣巧合</small></div><div class="btns"><span class="btn spk" id="spk2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8"/></svg><i class="ring" id="ring3"></i><i class="ring" id="ring4"></i></span><span class="btn">0.75x</span><span class="btn txt">複製</span></div></div>
+      <div class="note" style="margin-left:2px">／ˌser.ənˈdɪp.ə.ti／ 常用於「機緣巧合下遇見好事」。</div>
+    </div>
+  </div>
+  <svg class="abs" id="cursor" viewBox="0 0 24 24" style="left:0;top:0"><path d="M4 2.5v17.2l4.6-4.3 3 6.6 3-1.4-3-6.4h6.3z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+  <div class="abs cap" id="cap2" style="left:640px;top:648px"><span class="num">2</span><span class="t">任何軟體反白文字 <em>・ 一鍵翻譯＋自然人聲朗讀</em></span></div>
+
+  <!-- ===== S5 themes ===== -->
+  <div class="abs" id="tname" style="right:760px;top:330px;width:420px">
+    <div class="n" id="tn">午夜藍調</div>
+    <div class="s" id="ts">沉穩冷冽・極簡深色</div>
+    <div class="swatches" id="sw"></div>
+    <div id="tcount">01 / 12</div>
+  </div>
+  <div class="qc" id="win2" style="left:580px;top:150px">
+    <div class="qc-head">
+      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
+      <div class="sp"></div>
+      <div class="model"><i></i><b>78%</b></div>
+    </div>
+    <div class="qc-body">
+      <div class="ubub">serendipity</div>
+      <div class="acard">
+        <div class="ahead"><span class="ai">文A</span>翻譯 <span class="ms">1.4s</span></div>
+        <div class="row"><div><b>serendipity</b><small>名詞 (n.)，意外的美好發現</small></div><div class="btns"><span class="btn spk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6"/></svg></span><span class="btn txt">複製</span></div></div>
+        <div class="line acc" style="width:46%"></div>
+        <div class="line" style="width:70%"></div>
+      </div>
+    </div>
+    <div class="qc-comp"><span class="ph" style="left:16px">在「翻譯」快速提問…</span><span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span></div>
+    <div style="height:14px"></div>
+  </div>
+  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">3</span><span class="t">12 套暗／亮風格 <em>・ 點擊即時預覽，聯動 Win11 圓角邊框</em></span></div>
+
+  <!-- ===== S6 features ===== -->
+  <div class="abs h-lg" id="s6h" style="left:0;right:0;top:120px;text-align:center">輕巧、安靜，<span class="grad">沿用你的 Antigravity 額度</span></div>
+  <div class="abs fcard" id="f1" style="left:62px;top:262px"><div class="big grad" id="f1n">0</div><div class="lbl">本機 Port</div><div class="sub">單檔前端嵌入 WebView2</div></div>
+  <div class="abs fcard" id="f2" style="left:352px;top:262px"><div class="big" id="f2n" style="color:#93c5fd">≈0%</div><div class="lbl">待機 CPU</div><div class="sub">閒置自動回收 agy 程序</div></div>
+  <div class="abs fcard" id="f3" style="left:642px;top:262px"><div class="big" id="f3n" style="color:#4ade80">78%</div><div class="lbl">額度即時監控</div><div class="meter"><i id="f3m"></i></div><div class="sub">5 小時／每週剩餘比例</div></div>
+  <div class="abs fcard" id="f4" style="left:932px;top:262px"><div class="wave" id="wave"></div><div class="lbl">神經網路語音</div><div class="sub">單字自動發音・0.75x 慢速</div></div>
+
+  <!-- ===== S7 outro ===== -->
+  <div class="abs center keys" id="k3"><div class="kc" id="k3a">Esc</div></div>
+  <div class="abs center" id="s7logo" style="width:112px;height:112px;margin:-176px 0 0 -56px">
+    <svg viewBox="0 0 128 128" width="112" height="112">
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lbg)"/>
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg1)"/>
+      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg2)"/>
+      <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="2"/>
+      <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity=".96"/>
+      <path d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
+      <path d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+    </svg>
+  </div>
+  <div class="abs h-xl" id="s7t" style="left:0;right:0;top:330px;text-align:center">Antigravity Quick <span class="grad">Chat</span></div>
+  <div class="abs" id="s7k" style="left:0;right:0;top:428px;display:flex;justify-content:center;align-items:center;gap:14px">
+    <div class="keys sm" style="transform:none"><div class="kc">Alt</div><span class="plus">+</span><div class="kc wide">Space</div></div>
+    <span class="h-md muted" style="font-weight:500;font-size:26px">隨叫隨到，用完即走。</span>
+  </div>
+  <div class="abs url-pill" id="s7u" style="left:640px;top:530px">github.com/s35241607/antigravity-quick-chat</div>
+
+  <div id="vignette"></div>
+</div>
+
+<script src="timeline.js"></script>
+<script>
+/* ============ timing helpers ============ */
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const prog = (t, s, d) => clamp((t - s) / d);
+const eOut = x => 1 - Math.pow(1 - x, 3);
+const eOut5 = x => 1 - Math.pow(1 - x, 5);
+const eIn = x => x * x * x;
+const eInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const spring = x => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-6 * x) * Math.cos(9 * x);
+const lerp = (a, b, x) => a + (b - a) * x;
+// appear at a (over din), disappear at b (over dout); returns 0..1
+const vis = (t, a, b, din = .45, dout = .35) => eOut(prog(t, a, din)) * (1 - eIn(prog(t, b, dout)));
+const $ = id => document.getElementById(id);
+
+function set(el, { o = 1, x = 0, y = 0, s = 1, blur = 0, r = 0, base = '' } = {}) {
+  el.style.opacity = o.toFixed(4);
+  el.style.transform = `${base} translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) scale(${s.toFixed(4)}) rotate(${r.toFixed(2)}deg)`;
+  el.style.filter = blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : 'none';
+  el.style.visibility = o <= 0.001 ? 'hidden' : 'visible';
+}
+// a "rise in / blur out" text treatment used throughout
+function rise(el, t, a, b, { dy = 24, base = '', din = .55, dout = .35 } = {}) {
+  const pin = eOut5(prog(t, a, din)), pout = eIn(prog(t, b, dout));
+  set(el, { o: pin * (1 - pout), y: (1 - pin) * dy - pout * 16, blur: (1 - pin) * 10 + pout * 8, base });
+}
+function press(el, t, at, dur = .22) {
+  const p = prog(t, at, dur), d = Math.sin(Math.PI * p);
+  el.style.transform = `translateY(${(d * 5).toFixed(2)}px) scale(${(1 - d * .04).toFixed(4)})`;
+  const glow = d > 0.01 ? `, 0 0 ${(30 * d).toFixed(1)}px rgba(244,114,182,${(.7 * d).toFixed(3)})` : '';
+  el.style.boxShadow = `0 ${(6 - d * 5).toFixed(2)}px 0 #0d1018, 0 14px 30px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.12)${glow}`;
+  el.style.borderColor = d > .01 ? `rgba(244,114,182,${(.2 + .6 * d).toFixed(3)})` : '';
+}
+function ringPulse(el, t, at, dur = .9) {
+  const p = prog(t, at, dur);
+  el.style.opacity = p > 0 && p < 1 ? (1 - p).toFixed(3) : 0;
+  el.style.transform = `scale(${(1 + p * 1.1).toFixed(3)})`;
+}
+
+/* ============ themes ============ */
+const THEMES = [
+  ['午夜藍調', '沉穩冷冽・極簡深色', { root: '#0e1117', surf: '#141923', elev: '#1b2230', user: '#1c2436', b: 'rgba(148,163,184,.11)', bs: 'rgba(148,163,184,.22)', t1: '#eef2f8', t2: '#9aa7bd', t3: '#65728a', a: '#60a5fa', a2: '#818cf8' }],
+  ['夜櫻微醺', '暮紫深空・微光粉櫻', { root: '#140e16', surf: '#1c1420', elev: '#261b2c', user: '#2c1d32', b: 'rgba(249,168,212,.12)', bs: 'rgba(249,168,212,.24)', t1: '#faf0f6', t2: '#bfa3b6', t3: '#82677a', a: '#f472b6', a2: '#fda4af' }],
+  ['賽博龐克', '霓虹青紫・夜城電馭', { root: '#090912', surf: '#10101e', elev: '#17172b', user: '#1a1a33', b: 'rgba(0,240,255,.12)', bs: 'rgba(0,240,255,.26)', t1: '#eef9ff', t2: '#93a9c4', t3: '#5d6b85', a: '#00f0ff', a2: '#ff2a85' }],
+  ['抹茶靜謐', '森墨護眼・翡翠柔光', { root: '#0e1411', surf: '#141c18', elev: '#1c2721', user: '#1f2c25', b: 'rgba(134,239,172,.11)', bs: 'rgba(134,239,172,.22)', t1: '#ecf5ef', t2: '#9fb5a7', t3: '#66796d', a: '#4ade80', a2: '#2dd4bf' }],
+  ['焦糖拿鐵', '暖烘深焙・琥珀微金', { root: '#14100e', surf: '#1d1714', elev: '#28201b', user: '#2e241e', b: 'rgba(251,191,36,.11)', bs: 'rgba(251,191,36,.22)', t1: '#f7efe8', t2: '#bba795', t3: '#7f6b5c', a: '#f59e0b', a2: '#fb923c' }],
+  ['深海極光', '極夜靛海・青紫極光', { root: '#0a0f18', surf: '#101827', elev: '#172236', user: '#18253a', b: 'rgba(45,212,191,.12)', bs: 'rgba(45,212,191,.24)', t1: '#ecf8f9', t2: '#94adb8', t3: '#5f7684', a: '#2dd4bf', a2: '#818cf8' }],
+  ['春櫻粉白', '柔和花瓣・清透淺粉', { root: '#fff7fa', surf: '#ffffff', elev: '#fceef4', user: '#fbe3ee', b: 'rgba(236,72,153,.12)', bs: 'rgba(236,72,153,.24)', t1: '#2c1622', t2: '#7a5468', t3: '#a88598', a: '#ec4899', a2: '#f472b6' }],
+  ['北歐純白', '極淨紙感・俐落鈷藍', { root: '#f7f8fa', surf: '#ffffff', elev: '#eff1f5', user: '#e8edf6', b: 'rgba(15,23,42,.08)', bs: 'rgba(15,23,42,.16)', t1: '#111827', t2: '#4b5563', t3: '#9ca3af', a: '#2563eb', a2: '#60a5fa' }],
+  ['奶霜燕麥', '溫潤米紙・暖陶閱讀', { root: '#faf6f0', surf: '#fffdf9', elev: '#f3ece2', user: '#efe5d6', b: 'rgba(120,80,30,.1)', bs: 'rgba(120,80,30,.2)', t1: '#291e14', t2: '#6b5845', t3: '#a08c78', a: '#d97706', a2: '#f59e0b' }],
+  ['晴空薄荷', '清新透氣・薄荷微涼', { root: '#f4fbf8', surf: '#ffffff', elev: '#e7f6f0', user: '#dcf2e9', b: 'rgba(13,148,136,.12)', bs: 'rgba(13,148,136,.24)', t1: '#102620', t2: '#47665c', t3: '#86a198', a: '#0d9488', a2: '#34d399' }],
+  ['薰衣草霧', '夢幻淡紫・柔霧靜心', { root: '#f8f6fe', surf: '#ffffff', elev: '#efeafd', user: '#e8e0fc', b: 'rgba(124,58,237,.11)', bs: 'rgba(124,58,237,.22)', t1: '#1f1636', t2: '#5b4e7a', t3: '#9a8fb5', a: '#7c3aed', a2: '#a78bfa' }],
+  ['日落暖橘', '黃昏餘暉・活力暖橘', { root: '#fff8f4', surf: '#ffffff', elev: '#fdeee5', user: '#fce3d4', b: 'rgba(234,88,12,.12)', bs: 'rgba(234,88,12,.24)', t1: '#2d180e', t2: '#7a5440', t3: '#b08b76', a: '#ea580c', a2: '#fb923c' }],
+];
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+function applyTheme(el, th) {
+  const v = th[2], s = el.style;
+  s.setProperty('--bg-root', v.root); s.setProperty('--bg-surface', v.surf); s.setProperty('--bg-elevated', v.elev);
+  s.setProperty('--bg-user', v.user); s.setProperty('--border', v.b); s.setProperty('--border-strong', v.bs);
+  s.setProperty('--tx1', v.t1); s.setProperty('--tx2', v.t2); s.setProperty('--tx3', v.t3);
+  s.setProperty('--acc', v.a); s.setProperty('--acc2', v.a2); s.setProperty('--acc-soft', hexA(v.a, .16));
+}
+const sw = $('sw');
+THEMES.forEach(th => { const d = document.createElement('span'); d.style.background = th[2].a; sw.appendChild(d); });
+
+/* waveform bars */
+const wave = $('wave'); const BARS = 18;
+for (let i = 0; i < BARS; i++) wave.appendChild(document.createElement('i'));
+
+/* measure the word to highlight (layout is static) */
+let selRect = null;
+function measure() {
+  const st = $('stage').getBoundingClientRect();
+  const r = $('selw').getBoundingClientRect();
+  selRect = { x: r.left - st.left, y: r.top - st.top, w: r.width, h: r.height };
+}
+
+/* ============ timeline (seconds) ============ */
+// Scene lengths and cue offsets. build_audio.py rewrites timeline.js so the
+// scenes stretch to fit the narration; these defaults apply without it.
+const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 4.2, 3.6, 3.4, 3.9], cues: { s2b: 2.5 } }, window.TIMELINE || {});
+const CUE = TL.cues;
+const T = {};
+let DURATION = 0;
+TL.scenes.forEach((d, i) => { T['s' + (i + 1)] = [DURATION, DURATION + d]; DURATION += d; });
+
+function render(t) {
+  if (!selRect) measure();
+
+  /* ---- background drift + accent ---- */
+  const bt = t * .35;
+  $('blobA').style.transform = `translate(${(-140 + Math.sin(bt) * 80).toFixed(1)}px, ${(-200 + Math.cos(bt * .8) * 60).toFixed(1)}px)`;
+  $('blobB').style.transform = `translate(${(820 + Math.cos(bt * .9) * 90).toFixed(1)}px, ${(330 + Math.sin(bt * 1.1) * 70).toFixed(1)}px)`;
+
+  /* ---- S1: logo + title ---- */
+  {
+    const [a, b] = T.s1;
+    const pl = spring(prog(t, a + .1, 1.0));
+    const out = eIn(prog(t, b - .4, .4));
+    set($('s1logo'), { o: clamp(pl * 3) * (1 - out), s: lerp(.4, 1, pl) * (1 - out * .15), y: -out * 30, r: (1 - pl) * -12, blur: out * 10 });
+    const st = prog(t, a + .25, 1.6);
+    $('star1').style.transform = `rotate(${(st * 90).toFixed(1)}deg)`; $('star1').style.transformOrigin = '64px 60px';
+    const words = $('s1title').querySelectorAll('.word');
+    words.forEach((w, i) => rise(w, t, a + .55 + i * .12, b - .4, { dy: 40 }));
+    $('s1title').style.visibility = t < b ? 'visible' : 'hidden';
+    rise($('s1sub'), t, a + 1.05, b - .4);
+  }
+
+  /* ---- S2: problem → hotkey ---- */
+  {
+    const [a, b] = T.s2;
+    rise($('s2a'), t, a + .05, a + CUE.s2b - .25, { dy: 30 });
+    const chips = ['c1', 'a1', 'c2', 'a2', 'c3', 'a3', 'c4'];
+    chips.forEach((id, i) => {
+      const el = $(id), p = spring(prog(t, a + .55 + i * Math.max(.14, (CUE.s2b - 1.7) / 7), .7)), out = eIn(prog(t, a + CUE.s2b - .25, .35));
+      set(el, { o: clamp(p * 2) * (1 - out), y: (1 - p) * 26 - out * 12, s: lerp(.85, 1, p), blur: out * 8 });
+    });
+    ['c1', 'c2', 'c3', 'c4'].forEach((id, i) => {
+      const p = eOut(prog(t, a + CUE.s2b - .9 + i * .1, .3));
+      const el = $(id); el.querySelector('.strike').style.transform = `scaleX(${p.toFixed(3)})`;
+      el.style.color = p > .5 ? '#65728a' : '';
+    });
+    const pb = eOut5(prog(t, a + CUE.s2b, .6)), ob = eIn(prog(t, b - .3, .3));
+    set($('s2b'), { o: pb * (1 - ob), s: lerp(.92, 1, pb) * (1 + ob * .2), blur: (1 - pb) * 12 + ob * 14 });
+  }
+
+  /* ---- S3: Alt+Space summons window, translate ---- */
+  {
+    const [a, b] = T.s3;
+    // keycaps
+    const kin = spring(prog(t, a + .0, .6)), kout = eInOut(prog(t, a + 1.0, .45));
+    set($('k1'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .55, kout), y: lerp(0, 270, kout), base: 'translate(-50%,-50%)' });
+    press($('k1a'), t, a + .5); press($('k1b'), t, a + .58);
+    // window
+    const win = $('win1');
+    const wi = spring(prog(t, a + 1.05, .9)), wo = eInOut(prog(t, b - .45, .45));
+    set(win, { o: clamp(wi * 2.5) * (1 - wo), y: (1 - wi) * 60 + wo * 40, s: lerp(.88, 1, wi) * lerp(1, .9, wo), blur: wo * 12 });
+    // typing 傲慢
+    const word = '傲慢', tp = prog(t, a + 1.7, .5), n = Math.round(tp * word.length);
+    const sent = t >= a + 2.45;
+    $('w1typed').textContent = sent ? '' : word.slice(0, n);
+    $('w1ph').style.opacity = (!sent && n === 0) ? 1 : (sent ? 1 : 0);
+    $('w1caret').style.opacity = (Math.floor(t * 2.2) % 2 === 0 || (t > a + 1.6 && t < a + 2.45)) ? 1 : 0;
+    $('w1send').classList.toggle('on', n > 0 && !sent);
+    const pressSend = prog(t, a + 2.3, .2); $('w1send').style.transform = `scale(${(1 - Math.sin(Math.PI * pressSend) * .15).toFixed(3)})`;
+    // bubble + card
+    const ub = spring(prog(t, a + 2.45, .6));
+    set($('w1u'), { o: clamp(ub * 2), y: (1 - ub) * 14, s: lerp(.9, 1, ub) });
+    const ac = eOut5(prog(t, a + 2.75, .5));
+    set($('w1a'), { o: ac, y: (1 - ac) * 16 });
+    ['w1r1', 'w1r2', 'w1r3'].forEach((id, i) => {
+      const p = spring(prog(t, a + 2.95 + i * .16, .65));
+      set($(id), { o: clamp(p * 2), x: (1 - p) * 26 });
+    });
+    rise($('w1n'), t, a + 3.5, 999, { dy: 10 });
+    // speaker pulse
+    const sp = t >= a + 3.9 && t < a + 5.0;
+    $('spk1').classList.toggle('live', sp);
+    ringPulse($('ring1'), t, a + 3.95); ringPulse($('ring2'), t, a + 4.35);
+    // caption
+    rise($('cap1'), t, a + 1.6, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S4: highlight + Alt+Shift+T ---- */
+  {
+    const [a, b] = T.s4;
+    const di = eOut5(prog(t, a + .05, .7)), dout = eInOut(prog(t, b - .4, .4));
+    set($('doc'), { o: di * (1 - dout), y: (1 - di) * 50 - dout * 30, s: lerp(.94, 1, di), blur: dout * 10 });
+    // cursor path: enter → start of word → drag to end
+    const sx = selRect.x, sy = selRect.y + selRect.h * .55, ex = selRect.x + selRect.w;
+    const c1 = eInOut(prog(t, a + .45, .7)), c2 = eInOut(prog(t, a + 1.25, .6));
+    let cx = lerp(1180, sx - 4, c1), cy = lerp(660, sy, c1);
+    cx = lerp(cx, ex + 2, c2);
+    const cv = vis(t, a + .35, a + 3.0, .3, .3);
+    set($('cursor'), { o: cv, x: cx - 4, y: cy - 2 });
+    $('hl').style.width = `${(c2 * (selRect.w + 4)).toFixed(1)}px`;
+    // keycaps near selection
+    const k = $('k2'), kin = spring(prog(t, a + 1.95, .55)), kout = eIn(prog(t, a + 3.0, .3));
+    set(k, { o: clamp(kin * 2) * (1 - kout) * (1 - dout), s: lerp(.6, 1, kin), x: 280, y: 450, base: '' });
+    const kcs = k.querySelectorAll('.kc'); press(kcs[0], t, a + 2.4); press(kcs[1], t, a + 2.47); press(kcs[2], t, a + 2.54);
+    // popup
+    const pi = spring(prog(t, a + 2.75, .85));
+    set($('pop'), { o: clamp(pi * 2.5) * (1 - dout), y: (1 - pi) * 40, s: lerp(.85, 1, pi) * (1 - dout * .1), blur: dout * 10 });
+    const live = t >= a + 3.35 && t < a + 4.2;
+    $('spk2').classList.toggle('live', live);
+    ringPulse($('ring3'), t, a + 3.4); ringPulse($('ring4'), t, a + 3.75);
+    rise($('cap2'), t, a + .4, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S5: theme cycler ---- */
+  {
+    const [a, b] = T.s5;
+    const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, b - .4, .4));
+    const step = .23, start = a + .55;
+    const idx = clamp(Math.floor((t - start) / step), 0, 11);
+    const th = THEMES[idx];
+    applyTheme($('win2'), th);
+    const local = prog(t, start + idx * step, .18);
+    const bump = idx > 0 ? Math.sin(Math.PI * local) * .02 : 0;
+    set($('win2'), { o: clamp(wi * 2.5) * (1 - wo), y: (1 - wi) * 60, s: lerp(.9, 1, wi) * (1 + bump) * lerp(1, .92, wo), blur: wo * 10 });
+    const tn = $('tname');
+    set(tn, { o: eOut(prog(t, a + .2, .4)) * (1 - eIn(prog(t, b - .4, .35))), base: 'translateY(-50%)' });
+    $('tn').textContent = th[0]; $('ts').textContent = th[1];
+    $('tn').style.color = th[2].a;
+    const nl = eOut5(local);
+    $('tn').style.transform = idx > 0 ? `translateY(${((1 - nl) * 14).toFixed(1)}px)` : '';
+    $('tn').style.opacity = idx > 0 ? (.3 + .7 * nl).toFixed(3) : 1;
+    $('tcount').textContent = `${String(idx + 1).padStart(2, '0')} / 12   ${idx < 6 ? '暗色系' : '亮色系'}`;
+    sw.querySelectorAll('span').forEach((d, i) => { d.style.opacity = i === idx ? 1 : .28; d.style.transform = i === idx ? 'scale(1.35)' : 'scale(1)'; });
+    // background tint follows accent
+    if (t >= a && t < b) $('blobA').style.background = `radial-gradient(circle, ${hexA(th[2].a, .5)}, transparent 70%)`;
+    else $('blobA').style.background = '';
+    rise($('cap3'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S6: feature cards ---- */
+  {
+    const [a, b] = T.s6;
+    rise($('s6h'), t, a + .05, b - .4, { dy: 30 });
+    ['f1', 'f2', 'f3', 'f4'].forEach((id, i) => {
+      const p = spring(prog(t, a + .35 + i * .13, .8)), o = eInOut(prog(t, b - .45, .4));
+      set($(id), { o: clamp(p * 2) * (1 - o), y: (1 - p) * 60 + o * 30, s: lerp(.9, 1, p), blur: o * 10 });
+    });
+    const m = eOut(prog(t, a + .9, 1.2));
+    $('f3m').style.width = `${(m * 78).toFixed(1)}%`;
+    $('f3n').textContent = `${Math.round(m * 78)}%`;
+    const f2 = eOut(prog(t, a + .8, 1.0));
+    $('f2n').textContent = f2 < 1 ? `${Math.round((1 - f2) * 12)}%` : '≈0%';
+    wave.querySelectorAll('i').forEach((bar, i) => {
+      const h = 10 + 40 * Math.abs(Math.sin(t * 7 + i * .7) * Math.sin(t * 3.1 + i * .33));
+      bar.style.height = `${h.toFixed(1)}px`;
+    });
+  }
+
+  /* ---- S7: Esc → outro ---- */
+  {
+    const [a] = T.s7;
+    const kin = spring(prog(t, a, .5)), kout = eIn(prog(t, a + .8, .3));
+    set($('k3'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .4, kout), base: 'translate(-50%,-50%)' });
+    press($('k3a'), t, a + .45);
+    const pl = spring(prog(t, a + 1.0, 1.0));
+    set($('s7logo'), { o: clamp(pl * 3), s: lerp(.4, 1, pl), r: (1 - pl) * -12 });
+    rise($('s7t'), t, a + 1.25, 999, { dy: 40 });
+    rise($('s7k'), t, a + 1.55, 999, { dy: 20 });
+    rise($('s7u'), t, a + 1.85, 999, { dy: 16, base: 'translateX(-50%)' });
+    // fade to black for a seamless loop
+    const fade = eIn(prog(t, DURATION - .45, .45));
+    $('stage').style.filter = fade > 0 ? `brightness(${(1 - fade).toFixed(3)})` : '';
+  }
+}
+
+window.render = render;
+window.DURATION = DURATION;
+
+// live preview when opened directly in a browser
+if (!location.search.includes('capture')) {
+  const t0 = performance.now();
+  document.fonts.ready.then(() => {
+    const loop = () => { render(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); };
+    loop();
+  });
+}
+</script>
+</body>
+</html>
