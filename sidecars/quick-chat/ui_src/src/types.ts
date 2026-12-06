@@ -250,6 +250,7 @@ export interface PyWebViewApi {
   preview_theme: (skinId: string) => Promise<void>
   refresh_quota: () => Promise<QuotaGroup[]>
   hide_window: () => Promise<void>
+  set_file_dialog_open: (open: boolean) => Promise<void>
   toggle_always_on_top: (value: boolean) => Promise<void>
   open_login_terminal: () => Promise<void>
   copy_text: (text: string) => Promise<void>

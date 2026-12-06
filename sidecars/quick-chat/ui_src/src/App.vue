@@ -134,6 +134,38 @@ const toastText = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const previewImageSrc = ref<string | null>(null)
+
+function openImagePreview(src: string) {
+  previewImageSrc.value = src
+}
+
+function closeImagePreview() {
+  previewImageSrc.value = null
+  focusInput()
+}
+
+// The native file picker steals focus; tell the host so hide-on-blur doesn't
+// close the window while the user is choosing a file.
+function openFilePicker() {
+  const input = fileInputRef.value
+  if (!input) return
+  let finished = false
+  const done = () => {
+    if (finished) return
+    finished = true
+    window.removeEventListener('focus', done)
+    input.removeEventListener('cancel', done)
+    input.removeEventListener('change', done)
+    window.pywebview?.api?.set_file_dialog_open?.(false)
+    focusInput()
+  }
+  window.pywebview?.api?.set_file_dialog_open?.(true)
+  input.addEventListener('cancel', done)
+  input.addEventListener('change', done)
+  window.addEventListener('focus', done)
+  input.click()
+}
 
 const activePreset = computed<Preset>(() => {
   return (
@@ -706,7 +738,9 @@ function handleComposerKeydown(e: KeyboardEvent) {
 
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (showModelMenu.value || showSkinMenu.value) {
+    if (previewImageSrc.value) {
+      closeImagePreview()
+    } else if (showModelMenu.value || showSkinMenu.value) {
       showModelMenu.value = false
       showSkinMenu.value = false
       focusInput()
@@ -1074,6 +1108,7 @@ onUnmounted(() => {
           :preset-icon="activePreset.icon"
           :preset-accent="activeSkin.previewAccent"
           @copy="handleCopy"
+          @preview-image="openImagePreview"
         />
       </div>
     </main>
@@ -1081,6 +1116,16 @@ onUnmounted(() => {
     <!-- Toast -->
     <transition name="fade">
       <div v-if="toastText" class="toast">{{ toastText }}</div>
+    </transition>
+
+    <!-- Image Lightbox -->
+    <transition name="fade">
+      <div v-if="previewImageSrc" class="image-lightbox" title="點擊或按 Esc 關閉" @click="closeImagePreview">
+        <img :src="previewImageSrc" alt="圖片預覽" @click.stop />
+        <button type="button" class="lightbox-close" title="關閉 (Esc)" @click.stop="closeImagePreview">
+          <X :size="16" />
+        </button>
+      </div>
     </transition>
 
     <!-- Composer -->
@@ -1097,7 +1142,7 @@ onUnmounted(() => {
       <!-- Pending Image Thumbnails -->
       <div v-if="pendingImages.length" class="attach-strip">
         <div v-for="img in pendingImages" :key="img.id" class="attach-item">
-          <img :src="img.dataUrl" :alt="img.name" />
+          <img :src="img.dataUrl" :alt="img.name" title="點擊放大" @click="openImagePreview(img.dataUrl)" />
           <button type="button" class="attach-remove" title="移除圖片" @click="removePendingImage(img.id)">
             <X :size="10" />
           </button>
@@ -1117,7 +1162,7 @@ onUnmounted(() => {
           type="button"
           class="attach-btn"
           title="附加或直接 Ctrl+V 貼上截圖"
-          @click="fileInputRef?.click()"
+          @click="openFilePicker"
         >
           <ImagePlus :size="15" />
         </button>
@@ -1926,7 +1971,50 @@ onUnmounted(() => {
   background: var(--bg-surface);
 }
 
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(4px);
+  cursor: zoom-out;
+}
+
+.image-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  cursor: default;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  cursor: pointer;
+}
+
+.lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
 .attach-item img {
+  cursor: zoom-in;
   width: 100%;
   height: 100%;
   object-fit: cover;

@@ -17,6 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'copy', text: string): void
+  (e: 'preview-image', src: string): void
 }>()
 
 const copiedKey = ref<string | null>(null)
@@ -112,6 +113,8 @@ function handleMarkdownClick(event: MouseEvent) {
             :src="img.dataUrl"
             :alt="img.name"
             class="user-thumb"
+            title="點擊放大"
+            @click="emit('preview-image', img.dataUrl)"
           />
         </div>
         <div v-if="message.content" class="user-text">{{ message.content }}</div>
@@ -394,6 +397,12 @@ function handleMarkdownClick(event: MouseEvent) {
   border: 1px solid var(--border-subtle);
   object-fit: cover;
   display: block;
+  cursor: zoom-in;
+  transition: opacity 0.15s ease;
+}
+
+.user-thumb:hover {
+  opacity: 0.85;
 }
 
 .assistant-card {

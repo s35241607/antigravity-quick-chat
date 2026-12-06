@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -28,6 +29,10 @@ from hotkey import (
     capture_selected_text,
     copy_to_clipboard,
     force_foreground,
+    describe_window,
+    get_foreground_info,
+    get_idle_ms,
+    get_root_owner,
     get_screen_center,
     get_startup_enabled,
     set_app_user_model_id,
@@ -109,6 +114,9 @@ class JsApi:
     def hide_window(self) -> None:
         self._app.hide_window()
 
+    def set_file_dialog_open(self, is_open: bool) -> None:
+        self._app.set_file_dialog_open(is_open)
+
     def toggle_always_on_top(self, value: bool) -> None:
         self._app.toggle_always_on_top(value)
 
@@ -144,6 +152,9 @@ class QuickChatApp:
         self._blur_hooked = False
         self._last_shown_at: float = 0.0
         self._lock = threading.Lock()
+        self._toggle_lock = threading.Lock()
+        # monotonic deadline while a native file picker is open (0 = none)
+        self._file_dialog_until: float = 0.0
 
         self.bridge = AgyBridge(
             emit_event=self._emit_to_js,
@@ -331,10 +342,13 @@ class QuickChatApp:
         with self._lock:
             if not self.window:
                 return
+            if not self.visible:
+                return
             try:
                 log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
-                self.window.hide()
+                # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
                 self.visible = False
+                self.window.hide()
             except Exception:
                 log.exception("hide_window failed")
 
@@ -381,15 +395,67 @@ class QuickChatApp:
                         return
                     if not bool(self.settings.get("hideOnBlur", True)):
                         return
-                    if time.monotonic() - self._last_shown_at < 0.35:
-                        return
-                    threading.Thread(target=self.hide_window, daemon=True).start()
+                    # Snapshot input idleness *now*: a real blur follows a click /
+                    # Alt+Tab, a focus steal by another program does not.
+                    idle_ms = get_idle_ms()
+                    threading.Thread(
+                        target=self._hide_if_really_blurred, args=(idle_ms,), daemon=True
+                    ).start()
 
                 form.Deactivate += _on_deactivate
                 self._blur_hooked = True
                 log.info("WinForms Deactivate (hide-on-blur) hooked")
         except Exception:
             log.exception("Failed to hook Deactivate event")
+
+    def set_file_dialog_open(self, is_open: bool) -> None:
+        if is_open:
+            # Safety expiry in case the UI never reports the dialog closing.
+            self._file_dialog_until = time.monotonic() + 600
+            log.info("file dialog opened; hide-on-blur suspended")
+            return
+        self._file_dialog_until = 0.0
+        log.info("file dialog closed; hide-on-blur resumed")
+        if self.visible:
+            force_foreground(
+                WINDOW_TITLE,
+                always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+                hwnd=self._get_native_hwnd(),
+            )
+
+    def _hide_if_really_blurred(self, idle_ms_at_blur: int = 0) -> None:
+        """Deactivate can fire spuriously right after showing (focus bouncing between
+        the form, the WebView2 child and the previously active app). Only hide once the
+        foreground has settled on a window that isn't ours."""
+        shown_at = self._last_shown_at
+        delay = max(0.2, 0.8 - (time.monotonic() - shown_at))
+        time.sleep(delay)
+        if not self.visible or self._last_shown_at != shown_at:
+            return
+        own_pid = os.getpid()
+        fg_hwnd, fg_pid = get_foreground_info()
+        if not fg_hwnd:
+            time.sleep(0.15)
+            fg_hwnd, fg_pid = get_foreground_info()
+        if not fg_hwnd or fg_pid == own_pid:
+            log.info("ignored spurious deactivate (fg=%s pid=%s)", fg_hwnd, fg_pid)
+            return
+        if time.monotonic() < self._file_dialog_until:
+            log.info("ignored deactivate: file dialog open (fg=%s)", fg_hwnd)
+            return
+        own_hwnd = self._get_native_hwnd()
+        if own_hwnd and get_root_owner(fg_hwnd) == own_hwnd:
+            log.info("ignored deactivate: owned dialog in front (fg=%s)", fg_hwnd)
+            return
+        who = describe_window(fg_hwnd, fg_pid)
+        if idle_ms_at_blur > 1200:
+            log.info(
+                "focus stolen without user input (idle %sms) by pid=%s [%s]; keeping window",
+                idle_ms_at_blur, fg_pid, who,
+            )
+            return
+        log.info("hide on blur (idle %sms) -> pid=%s [%s]", idle_ms_at_blur, fg_pid, who)
+        self.hide_window()
 
     def show_window(self) -> None:
         hwnd = 0
@@ -425,11 +491,23 @@ class QuickChatApp:
             log.exception("focus js failed")
 
     def toggle_window(self) -> None:
-        log.info("toggle_window triggered (visible=%s)", self.visible)
-        if self.visible:
-            self.hide_window()
-        else:
-            self.show_window()
+        # Drop presses that arrive while a previous show/hide is still running.
+        if not self._toggle_lock.acquire(blocking=False):
+            log.info("toggle_window ignored (busy)")
+            return
+        try:
+            log.info("toggle_window triggered (visible=%s)", self.visible)
+            own_hwnd = self._get_native_hwnd()
+            if self.visible and own_hwnd and get_foreground_info()[0] != own_hwnd:
+                # Visible but covered (e.g. focus was stolen): bring it back, don't hide.
+                log.info("window visible but not foreground; bringing to front")
+                self.show_window()
+            elif self.visible:
+                self.hide_window()
+            else:
+                self.show_window()
+        finally:
+            self._toggle_lock.release()
 
     def trigger_selection_translate(self) -> None:
         log.info("selection translate triggered")

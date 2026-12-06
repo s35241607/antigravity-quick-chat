@@ -72,6 +72,23 @@ user32.GetClipboardData.argtypes = [wintypes.UINT]
 user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+GA_ROOT = 2
+GA_ROOTOWNER = 3
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+user32.GetLastInputInfo.restype = wintypes.BOOL
+kernel32.GetTickCount.restype = wintypes.DWORD
 
 VK_MAP: dict[str, int] = {
     "SPACE": 0x20,
@@ -353,12 +370,64 @@ def find_window_by_title(title: str) -> int:
     return int(user32.FindWindowW(None, title) or 0)
 
 
+def get_foreground_info() -> tuple[int, int]:
+    """Return (foreground root hwnd, owning pid); (0, 0) when there is none."""
+    fg = user32.GetForegroundWindow()
+    if not fg:
+        return 0, 0
+    root = user32.GetAncestor(fg, GA_ROOT) or fg
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+    return int(root), int(pid.value)
+
+
+def get_idle_ms() -> int:
+    """Milliseconds since the last keyboard/mouse input anywhere on the desktop."""
+    info = LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0
+    return (int(kernel32.GetTickCount()) - int(info.dwTime)) & 0xFFFFFFFF
+
+
+def describe_window(hwnd: int, pid: int) -> str:
+    """'exe | class | title' for logging which window took the foreground."""
+    exe = "?"
+    try:
+        h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            buf = ctypes.create_unicode_buffer(520)
+            n = wintypes.DWORD(520)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                exe = buf.value
+            kernel32.CloseHandle(h)
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(wintypes.HWND(hwnd), cls, 256)
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(wintypes.HWND(hwnd), title, 256)
+        return f"{exe} | {cls.value} | {title.value[:60]}"
+    except Exception:
+        return exe
+
+
+def get_root_owner(hwnd: int) -> int:
+    """Top-level owner of a window (e.g. the form that owns a modal file dialog)."""
+    if not hwnd:
+        return 0
+    return int(user32.GetAncestor(hwnd, GA_ROOTOWNER) or 0)
+
+
 def force_foreground(title: str, always_on_top: bool = True, hwnd: int = 0) -> None:
     if not hwnd:
         hwnd = find_window_by_title(title)
     if not hwnd:
         return
     try:
+        if get_foreground_info()[0] == hwnd:
+            # Already active (WinForms Show+Activate succeeded): skip the
+            # z-order / AttachThreadInput dance, which can bounce activation.
+            set_window_topmost(hwnd, always_on_top)
+            return
         user32.ShowWindow(hwnd, SW_SHOW)
         user32.ShowWindow(hwnd, SW_RESTORE)
         fg_hwnd = user32.GetForegroundWindow()
