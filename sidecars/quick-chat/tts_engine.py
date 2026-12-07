@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import re
+import ssl
 from collections import OrderedDict
 
+import aiohttp
 import edge_tts
 
 VOICE_MAP: dict[str, str] = {
@@ -51,13 +54,65 @@ def pick_voice(text: str, lang_hint: str = "") -> str:
     return VOICE_MAP.get(lang, "en-US-AriaNeural")
 
 
+_SYSTEM_CERTS_LOADED = False
+
+
+def _get_proxy_url() -> str | None:
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val
+    return None
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    # Uses OS native root certificates (Windows certificate store) and also
+    # merges certifi CAs when available for broad compatibility.
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+
+        ctx.load_verify_locations(cafile=certifi.where())
+    except Exception:
+        pass
+    return ctx
+
+
+def _ensure_edge_tts_system_certs() -> None:
+    """edge-tts >= 7.4 passes a module-level SSL_CTX (certifi-only) directly to
+    ws_connect, which overrides connector ssl in aiohttp. Load OS default root
+    certs into it as well so corporate/proxy root CAs in Windows trust store work."""
+    global _SYSTEM_CERTS_LOADED
+    if _SYSTEM_CERTS_LOADED:
+        return
+    _SYSTEM_CERTS_LOADED = True
+    try:
+        from edge_tts import network as _edge_network
+
+        edge_ctx = getattr(_edge_network, "SSL_CTX", None)
+        if isinstance(edge_ctx, ssl.SSLContext):
+            edge_ctx.load_default_certs()
+    except Exception:
+        pass
+
+
 async def _synth_async(text: str, voice: str, rate: str) -> bytes:
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
-    buf = bytearray()
-    async for chunk in comm.stream():
-        if chunk["type"] == "audio":
-            buf.extend(chunk["data"])
-    return bytes(buf)
+    _ensure_edge_tts_system_certs()
+    proxy = _get_proxy_url()
+    ssl_ctx = _build_ssl_context()
+    async with aiohttp.TCPConnector(ssl=ssl_ctx) as connector:
+        comm = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            rate=rate,
+            proxy=proxy,
+            connector=connector,
+        )
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                buf.extend(chunk["data"])
+        return bytes(buf)
 
 
 def synthesize_data_url(text: str, lang_hint: str = "", slow: bool = False) -> dict[str, str | bool]:

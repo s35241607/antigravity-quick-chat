@@ -38,10 +38,15 @@ import {
   type ThemeSkin,
 } from './types'
 
+const MIN_ZOOM = 70
+const MAX_ZOOM = 150
+
 const defaultSettings: AppSettings = {
   hotkey: 'Alt+Space',
   translateHotkey: 'Alt+Shift+T',
   theme: 'midnight',
+  uiZoom: 100,
+  scaleWindowWithZoom: true,
   alwaysOnTop: true,
   hideOnBlur: true,
   hideAfterCopy: false,
@@ -127,6 +132,8 @@ const isDraggingFile = ref(false)
 const showSettings = ref(false)
 const showModelMenu = ref(false)
 const showSkinMenu = ref(false)
+const zoomPreviewDirty = ref(false)
+let zoomPersistTimer: number | null = null
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
@@ -263,16 +270,76 @@ async function handleRefreshQuota() {
   }
 }
 
+function clampZoom(val: unknown): number {
+  const num = Number(val)
+  if (Number.isNaN(num)) return 100
+  const pct = num >= 0.5 && num <= 2.0 ? Math.round(num * 100) : Math.round(num)
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pct))
+}
+
+function applyZoom(zoomPct?: number) {
+  const pct = clampZoom(zoomPct ?? settings.value.uiZoom ?? 100)
+  document.documentElement.style.zoom = String(pct / 100)
+}
+
+function setZoom(nextZoom: number, showFeedback = true) {
+  const clamped = clampZoom(nextZoom)
+  const changed = clamped !== settings.value.uiZoom
+  settings.value.uiZoom = clamped
+  applyZoom(clamped)
+  if (showFeedback) {
+    showToast(`介面縮放：${clamped}%`)
+  }
+  if (!changed && !zoomPreviewDirty.value) return
+  if (window.pywebview?.api?.set_zoom) {
+    // Immediately resize native window without disk I/O, then debounce persistence.
+    window.pywebview.api.set_zoom(clamped, settings.value.scaleWindowWithZoom, false)
+    if (zoomPersistTimer !== null) {
+      window.clearTimeout(zoomPersistTimer)
+    }
+    zoomPersistTimer = window.setTimeout(() => {
+      zoomPersistTimer = null
+      window.pywebview?.api?.set_zoom(
+        settings.value.uiZoom,
+        settings.value.scaleWindowWithZoom,
+        true
+      )
+    }, 220)
+  }
+}
+
+function adjustZoom(delta: number) {
+  setZoom((settings.value.uiZoom || 100) + delta)
+}
+
+function resetZoom() {
+  setZoom(100)
+}
+
 function handlePreviewTheme(skinId: ThemeSkin) {
   document.documentElement.setAttribute('data-theme', skinId)
   window.pywebview?.api?.preview_theme(skinId)
 }
 
+function handlePreviewZoom(zoom: number, scaleWindow: boolean) {
+  zoomPreviewDirty.value = true
+  applyZoom(zoom)
+  window.pywebview?.api?.preview_zoom?.(zoom, scaleWindow)
+}
+
 function handleCloseSettings() {
   showSettings.value = false
-  // Revert previewed theme back to saved theme if user cancelled
+  // Revert previewed theme and zoom back to saved values if user cancelled
   applyTheme()
   window.pywebview?.api?.preview_theme(settings.value.theme)
+  if (zoomPreviewDirty.value) {
+    zoomPreviewDirty.value = false
+    applyZoom(settings.value.uiZoom)
+    window.pywebview?.api?.preview_zoom?.(
+      settings.value.uiZoom,
+      settings.value.scaleWindowWithZoom
+    )
+  }
   focusInput()
 }
 
@@ -335,6 +402,12 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => settings.value.uiZoom,
+  () => applyZoom(),
+  { immediate: true }
+)
+
 function scrollToBottom(force = false) {
   nextTick(() => {
     const el = chatScrollRef.value
@@ -369,7 +442,11 @@ function selectPreset(id: string) {
   showSkinMenu.value = false
   scrollToBottom(true)
   focusInput()
-  if (window.pywebview?.api && !warmStateByPreset[id]) {
+  if (
+    window.pywebview?.api &&
+    warmStateByPreset[id] !== 'warm' &&
+    warmStateByPreset[id] !== 'warming'
+  ) {
     window.pywebview.api.prewarm_preset(id, modelOverrideByPreset[id] || '')
   }
 }
@@ -657,9 +734,13 @@ function handleHostAction(payload: HostActionPayload) {
 }
 
 async function handleSaveSettings(nextSettings: AppSettings) {
+  nextSettings.uiZoom = clampZoom(nextSettings.uiZoom)
+  nextSettings.scaleWindowWithZoom = Boolean(nextSettings.scaleWindowWithZoom)
   settings.value = nextSettings
   showSettings.value = false
+  zoomPreviewDirty.value = false
   applyTheme()
+  applyZoom()
   if (window.pywebview?.api) {
     const res = await window.pywebview.api.save_settings(nextSettings)
     hotkeyError.value = res.hotkeyError
@@ -766,6 +847,25 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
 
+  // Ctrl + (+) / (=) / (-) / (0) -> UI Zoom controls
+  if (e.ctrlKey && !e.altKey) {
+    if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(10)
+      return
+    }
+    if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(-10)
+      return
+    }
+    if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      e.preventDefault()
+      if (!showSettings.value) resetZoom()
+      return
+    }
+  }
+
   if (e.ctrlKey && !e.altKey && !e.shiftKey) {
     const num = parseInt(e.key, 10)
     if (num >= 1 && num <= settings.value.presets.length) {
@@ -780,6 +880,17 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
+function handleGlobalWheel(e: WheelEvent) {
+  if (!e.ctrlKey) return
+  e.preventDefault()
+  if (showSettings.value) return
+  if (e.deltaY < 0) {
+    adjustZoom(5)
+  } else if (e.deltaY > 0) {
+    adjustZoom(-5)
+  }
+}
+
 function handleWindowClick() {
   if (showModelMenu.value) showModelMenu.value = false
   if (showSkinMenu.value) showSkinMenu.value = false
@@ -790,6 +901,8 @@ async function initBridge() {
   try {
     const state = await window.pywebview.api.get_initial_state()
     if (state.settings) {
+      state.settings.uiZoom = clampZoom(state.settings.uiZoom ?? 100)
+      state.settings.scaleWindowWithZoom = state.settings.scaleWindowWithZoom ?? true
       settings.value = state.settings
     }
     if (state.models && state.models.length > 0) {
@@ -802,6 +915,7 @@ async function initBridge() {
     hotkeyError.value = state.hotkeyError
     translateHotkeyError.value = state.translateHotkeyError
     applyTheme()
+    applyZoom()
     resizeTextarea()
     focusInput()
   } catch {
@@ -814,17 +928,24 @@ onMounted(() => {
   window.__quickChatAction = handleHostAction
   window.__quickChatFocus = () => focusInput()
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('wheel', handleGlobalWheel, { passive: false })
   window.addEventListener('click', handleWindowClick)
   window.addEventListener('pywebviewready', initBridge)
   if (window.pywebview?.api) {
     initBridge()
   }
+  applyZoom()
   resizeTextarea()
   focusInput()
 })
 
 onUnmounted(() => {
+  if (zoomPersistTimer !== null) {
+    window.clearTimeout(zoomPersistTimer)
+    zoomPersistTimer = null
+  }
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('wheel', handleGlobalWheel)
   window.removeEventListener('click', handleWindowClick)
   window.removeEventListener('pywebviewready', initBridge)
 })
@@ -957,6 +1078,39 @@ onUnmounted(() => {
               </button>
             </div>
           </transition>
+        </div>
+
+        <div class="divider-v" />
+
+        <!-- Compact UI Zoom Control -->
+        <div class="zoom-control" @click.stop>
+          <button
+            type="button"
+            class="zoom-btn"
+            :disabled="settings.uiZoom <= MIN_ZOOM"
+            title="縮小介面 (Ctrl + -)"
+            @click="adjustZoom(-10)"
+          >
+            <Minus :size="11" />
+          </button>
+          <button
+            type="button"
+            class="zoom-readout"
+            :class="{ modified: settings.uiZoom !== 100 }"
+            title="重設縮放為 100% (Ctrl + 0)"
+            @click="resetZoom"
+          >
+            {{ settings.uiZoom }}%
+          </button>
+          <button
+            type="button"
+            class="zoom-btn"
+            :disabled="settings.uiZoom >= MAX_ZOOM"
+            title="放大介面 (Ctrl + +)"
+            @click="adjustZoom(10)"
+          >
+            <Plus :size="11" />
+          </button>
         </div>
 
         <div class="divider-v" />
@@ -1214,27 +1368,27 @@ onUnmounted(() => {
       </div>
 
       <div class="bar-right">
-        <span class="action-hint" title="複製最新回覆 (Ctrl + Shift + C)">
+        <span class="action-hint hint-copy" title="複製最新回覆 (Ctrl + Shift + C)">
           <span>複製</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">C</span>
         </span>
-        <span class="bar-sep" />
-        <span class="action-hint" title="朗讀最新回覆 (Ctrl + Shift + R)">
+        <span class="bar-sep sep-copy" />
+        <span class="action-hint hint-speak" title="朗讀最新回覆 (Ctrl + Shift + R)">
           <span>朗讀</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">R</span>
         </span>
-        <span class="bar-sep" />
-        <span class="action-hint" title="清空目前對話 (Ctrl + L)">
+        <span class="bar-sep sep-speak" />
+        <span class="action-hint hint-clear" title="清空目前對話 (Ctrl + L)">
           <span>清空</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">L</span>
         </span>
-        <span class="bar-sep" />
-        <span class="action-hint">
+        <span class="bar-sep sep-clear" />
+        <span class="action-hint hint-hide">
           <span>隱藏</span>
           <span class="kbd">Esc</span>
         </span>
@@ -1250,6 +1404,7 @@ onUnmounted(() => {
       @close="handleCloseSettings"
       @save="handleSaveSettings"
       @preview-theme="handlePreviewTheme"
+      @preview-zoom="handlePreviewZoom"
     />
   </div>
 </template>
@@ -1337,6 +1492,7 @@ onUnmounted(() => {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.14s ease;
 }
 
@@ -1673,6 +1829,69 @@ onUnmounted(() => {
   height: 15px;
   background: var(--border-subtle);
   margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.zoom-control {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--specular);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.zoom-btn {
+  width: 20px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.zoom-readout {
+  min-width: 34px;
+  height: 100%;
+  padding: 0 3px;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+
+.zoom-readout:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.zoom-readout.modified {
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
 }
 
 .icon-btn {
@@ -1703,6 +1922,7 @@ onUnmounted(() => {
   width: 24px;
   height: 24px;
   margin-left: 2px;
+  flex-shrink: 0;
 }
 
 .banner {
@@ -1737,13 +1957,14 @@ onUnmounted(() => {
   z-index: 1;
   flex: 1;
   overflow-y: auto;
-  padding: 16px 16px 8px;
+  padding: 16px 14px 8px;
   min-height: 0;
 }
 
 .empty-state {
-  max-width: 680px;
-  margin: 16px auto 0;
+  width: 100%;
+  max-width: 100%;
+  margin: 16px 0 0;
 }
 
 .hero-row {
@@ -1875,8 +2096,9 @@ onUnmounted(() => {
 .messages-list {
   display: flex;
   flex-direction: column;
-  max-width: 720px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
 }
 
 .toast {
@@ -2171,9 +2393,12 @@ onUnmounted(() => {
 
 /* Bottom Action Bar */
 .action-bar {
+  container-type: inline-size;
+  container-name: actionbar;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   height: 34px;
   padding: 0 13px;
   background: var(--bg-surface);
@@ -2181,6 +2406,8 @@ onUnmounted(() => {
   font-size: 11.5px;
   color: var(--text-muted);
   user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
   flex-shrink: 0;
 }
 
@@ -2189,6 +2416,16 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
+}
+
+.bar-left {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.bar-right {
+  flex-shrink: 0;
 }
 
 .status-dot {
@@ -2196,6 +2433,7 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--success);
+  flex-shrink: 0;
 }
 
 .status-dot.busy {
@@ -2206,23 +2444,84 @@ onUnmounted(() => {
 .bar-label {
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hotkey-readout {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .action-hint {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bar-sep {
   width: 1px;
   height: 11px;
   background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+@container actionbar (max-width: 650px) {
+  .hint-speak,
+  .sep-speak {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 540px) {
+  .hint-clear,
+  .sep-clear {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 450px) {
+  .hint-copy,
+  .sep-copy {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 360px) {
+  .hotkey-readout {
+    display: none;
+  }
+}
+
+@media (max-width: 650px) {
+  .hint-speak,
+  .sep-speak {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .hint-clear,
+  .sep-clear {
+    display: none;
+  }
+}
+
+@media (max-width: 450px) {
+  .hint-copy,
+  .sep-copy {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .hotkey-readout {
+    display: none;
+  }
 }
 </style>

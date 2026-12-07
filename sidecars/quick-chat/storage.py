@@ -46,10 +46,16 @@ NEW_TRANSLATE_PROMPT = (
     "3. 最後可選附 1 行精簡補充：`補充：...`（語言代碼請填 en-US、zh-TW、ja-JP、ko-KR 等）。"
 )
 
+MIN_UI_ZOOM = 70
+MAX_UI_ZOOM = 150
+DEFAULT_UI_ZOOM = 100
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey": "Alt+Space",
     "translateHotkey": "Alt+Shift+T",
     "theme": "midnight",
+    "uiZoom": DEFAULT_UI_ZOOM,
+    "scaleWindowWithZoom": True,
     "alwaysOnTop": True,
     "hideOnBlur": True,
     "hideAfterCopy": False,
@@ -150,6 +156,16 @@ def is_light_skin(skin: str) -> bool:
     return skin in LIGHT_SKINS or skin == "light"
 
 
+def clamp_ui_zoom(value: Any) -> int:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_UI_ZOOM
+    if 0.5 <= num <= 2.0:
+        num *= 100.0
+    return max(MIN_UI_ZOOM, min(MAX_UI_ZOOM, int(round(num))))
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     data = copy.deepcopy(DEFAULT_SETTINGS)
@@ -164,6 +180,8 @@ def load_settings() -> dict[str, Any]:
                     data["theme"] = "nordic"
                 elif data.get("theme") not in VALID_SKINS:
                     data["theme"] = "midnight"
+                data["uiZoom"] = clamp_ui_zoom(data.get("uiZoom", DEFAULT_UI_ZOOM))
+                data["scaleWindowWithZoom"] = bool(data.get("scaleWindowWithZoom", True))
                 if not data.get("presets"):
                     data["presets"] = copy.deepcopy(DEFAULT_SETTINGS["presets"])
                 else:
@@ -178,6 +196,8 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
         settings["presets"] = _migrate_preset_icons(settings["presets"])
     if settings.get("theme") not in VALID_SKINS:
         settings["theme"] = "midnight"
+    settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
+    settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
     path = settings_path()
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")

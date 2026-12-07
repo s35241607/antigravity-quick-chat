@@ -35,13 +35,14 @@ from hotkey import (
     get_root_owner,
     get_screen_center,
     get_startup_enabled,
+    resize_window_centered,
     set_app_user_model_id,
     set_startup_enabled,
     set_window_icon,
     set_window_topmost,
     signal_existing_instance,
 )
-from storage import get_data_dir, is_light_skin, load_settings, save_settings
+from storage import clamp_ui_zoom, get_data_dir, is_light_skin, load_settings, save_settings
 from tts_engine import synthesize_data_url
 
 logging.basicConfig(
@@ -137,6 +138,14 @@ class JsApi:
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
 
+    def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
+        self._app.preview_zoom(zoom, scale_window)
+
+    def set_zoom(
+        self, zoom: int, scale_window: bool | None = None, persist: bool = True
+    ) -> dict[str, Any]:
+        return self._app.set_zoom(zoom, scale_window, persist)
+
 
 class QuickChatApp:
     def __init__(self, show_on_start: bool = False) -> None:
@@ -151,6 +160,9 @@ class QuickChatApp:
         self._closing = False
         self._blur_hooked = False
         self._last_shown_at: float = 0.0
+        self._suppress_blur_until: float = 0.0
+        self._active_preset_id: str = str(self.settings.get("activePresetId") or "")
+        self._model_overrides: dict[str, str] = {}
         self._lock = threading.Lock()
         self._toggle_lock = threading.Lock()
         # monotonic deadline while a native file picker is open (0 = none)
@@ -227,7 +239,61 @@ class QuickChatApp:
         if hwnd:
             apply_window_chrome(hwnd, dark=not is_light_skin(skin_id))
 
+    def _suppress_blur(self, seconds: float = 2.0) -> None:
+        self._suppress_blur_until = max(self._suppress_blur_until, time.monotonic() + seconds)
+
+    def _get_target_window_size(self, zoom_pct: int, scale_with_zoom: bool) -> tuple[int, int]:
+        if not scale_with_zoom:
+            return WINDOW_WIDTH, WINDOW_HEIGHT
+        factor = clamp_ui_zoom(zoom_pct) / 100.0
+        return (
+            max(500, int(round(WINDOW_WIDTH * factor))),
+            max(420, int(round(WINDOW_HEIGHT * factor))),
+        )
+
+    def _apply_window_zoom(
+        self, zoom_pct: int | None = None, scale_with_zoom: bool | None = None
+    ) -> None:
+        hwnd = self._get_native_hwnd()
+        if not hwnd:
+            return
+        z = clamp_ui_zoom(self.settings.get("uiZoom", 100) if zoom_pct is None else zoom_pct)
+        sw = (
+            bool(self.settings.get("scaleWindowWithZoom", True))
+            if scale_with_zoom is None
+            else bool(scale_with_zoom)
+        )
+        w, h = self._get_target_window_size(z, sw)
+        self._suppress_blur(2.0)
+        resize_window_centered(hwnd, w, h, min_logical_width=500, min_logical_height=420)
+
+    def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
+        z = clamp_ui_zoom(zoom)
+        sw = (
+            bool(self.settings.get("scaleWindowWithZoom", True))
+            if scale_window is None
+            else bool(scale_window)
+        )
+        self._apply_window_zoom(z, sw)
+
+    def set_zoom(
+        self, zoom: int, scale_window: bool | None = None, persist: bool = True
+    ) -> dict[str, Any]:
+        z = clamp_ui_zoom(zoom)
+        self.settings["uiZoom"] = z
+        if scale_window is not None:
+            self.settings["scaleWindowWithZoom"] = bool(scale_window)
+        sw = bool(self.settings.get("scaleWindowWithZoom", True))
+        self._apply_window_zoom(z, sw)
+        if persist:
+            self.settings = save_settings(self.settings)
+        return {"ok": True, "uiZoom": z, "scaleWindowWithZoom": sw}
+
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
+        if preset_id:
+            self._active_preset_id = preset_id
+        if preset_id and model_override:
+            self._model_overrides[preset_id] = model_override
         if not self.settings.get("prewarmEnabled", True):
             return
         if (self.settings.get("geminiApiKey") or "").strip():
@@ -248,6 +314,11 @@ class QuickChatApp:
         model_override: str = "",
         images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        self._suppress_blur(2.0)
+        if preset_id:
+            self._active_preset_id = preset_id
+        if preset_id and model_override:
+            self._model_overrides[preset_id] = model_override
         preset = self._find_preset(preset_id)
         model = (
             model_override
@@ -287,6 +358,8 @@ class QuickChatApp:
         old_hotkey = self.settings.get("hotkey", "Alt+Space")
         old_trans_hk = self.settings.get("translateHotkey", "Alt+Shift+T")
         old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
+        old_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+        old_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
 
         # Sync Windows Startup shortcut if changed
         want_startup = bool(next_settings.get("launchAtLogin", False))
@@ -297,6 +370,8 @@ class QuickChatApp:
         next_settings["launchAtLogin"] = actual_startup
 
         self.settings = save_settings(next_settings)
+        if self.settings.get("activePresetId"):
+            self._active_preset_id = str(self.settings["activePresetId"])
 
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.configure(
@@ -317,6 +392,10 @@ class QuickChatApp:
                     hwnd,
                     dark=not is_light_skin(self.settings.get("theme", "midnight")),
                 )
+                new_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+                new_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
+                if new_zoom != old_zoom or new_scale_win != old_scale_win:
+                    self._apply_window_zoom(new_zoom, new_scale_win)
             except Exception:
                 pass
 
@@ -395,11 +474,20 @@ class QuickChatApp:
                         return
                     if not bool(self.settings.get("hideOnBlur", True)):
                         return
+                    blur_at = time.monotonic()
+                    if blur_at < self._suppress_blur_until:
+                        log.info("ignored deactivate: within post-action blur guard")
+                        return
+                    if self.bridge.has_active_streams():
+                        log.info("ignored deactivate: active stream in progress")
+                        return
                     # Snapshot input idleness *now*: a real blur follows a click /
                     # Alt+Tab, a focus steal by another program does not.
                     idle_ms = get_idle_ms()
                     threading.Thread(
-                        target=self._hide_if_really_blurred, args=(idle_ms,), daemon=True
+                        target=self._hide_if_really_blurred,
+                        args=(idle_ms, blur_at),
+                        daemon=True,
                     ).start()
 
                 form.Deactivate += _on_deactivate
@@ -423,7 +511,18 @@ class QuickChatApp:
                 hwnd=self._get_native_hwnd(),
             )
 
-    def _hide_if_really_blurred(self, idle_ms_at_blur: int = 0) -> None:
+    def _is_agy_related_window(self, fg_pid: int, who: str) -> bool:
+        if fg_pid and fg_pid in self.bridge.get_child_pids():
+            return True
+        exe_path = who.split(" | ", 1)[0].strip().lower()
+        exe_name = os.path.basename(exe_path)
+        if exe_name == "agy.exe" or "\\agy\\" in exe_path or "/agy/" in exe_path:
+            return True
+        if exe_name in ("conhost.exe", "openconsole.exe") and "agy.exe" in who.lower():
+            return True
+        return False
+
+    def _hide_if_really_blurred(self, idle_ms_at_blur: int = 0, blur_at: float = 0.0) -> None:
         """Deactivate can fire spuriously right after showing (focus bouncing between
         the form, the WebView2 child and the previously active app). Only hide once the
         foreground has settled on a window that isn't ours."""
@@ -431,6 +530,13 @@ class QuickChatApp:
         delay = max(0.2, 0.8 - (time.monotonic() - shown_at))
         time.sleep(delay)
         if not self.visible or self._last_shown_at != shown_at:
+            return
+        now = time.monotonic()
+        if self.bridge.has_active_streams():
+            log.info("ignored deactivate: active stream in progress")
+            return
+        if now < self._suppress_blur_until or (blur_at and blur_at < self._suppress_blur_until):
+            log.info("ignored deactivate: within post-action blur guard")
             return
         own_pid = os.getpid()
         fg_hwnd, fg_pid = get_foreground_info()
@@ -440,7 +546,7 @@ class QuickChatApp:
         if not fg_hwnd or fg_pid == own_pid:
             log.info("ignored spurious deactivate (fg=%s pid=%s)", fg_hwnd, fg_pid)
             return
-        if time.monotonic() < self._file_dialog_until:
+        if now < self._file_dialog_until:
             log.info("ignored deactivate: file dialog open (fg=%s)", fg_hwnd)
             return
         own_hwnd = self._get_native_hwnd()
@@ -448,6 +554,9 @@ class QuickChatApp:
             log.info("ignored deactivate: owned dialog in front (fg=%s)", fg_hwnd)
             return
         who = describe_window(fg_hwnd, fg_pid)
+        if self._is_agy_related_window(fg_pid, who):
+            log.info("ignored deactivate: background agy process focus bounce (pid=%s [%s])", fg_pid, who)
+            return
         if idle_ms_at_blur > 1200:
             log.info(
                 "focus stolen without user input (idle %sms) by pid=%s [%s]; keeping window",
@@ -489,6 +598,10 @@ class QuickChatApp:
                 self.window.evaluate_js("window.__quickChatFocus && window.__quickChatFocus();")
         except Exception:
             log.exception("focus js failed")
+        active_id = self._active_preset_id or self.settings.get("activePresetId") or (
+            self.settings.get("presets", [{}])[0].get("id", "translate")
+        )
+        self.prewarm_preset(active_id, self._model_overrides.get(active_id, ""))
 
     def toggle_window(self) -> None:
         # Drop presses that arrive while a previous show/hide is still running.
@@ -593,13 +706,17 @@ class QuickChatApp:
             raise FileNotFoundError(f"找不到前端畫面：{ui_file}")
         html_content = ui_file.read_text(encoding="utf-8")
 
-        x, y = get_screen_center(WINDOW_WIDTH, WINDOW_HEIGHT)
+        init_w, init_h = self._get_target_window_size(
+            int(self.settings.get("uiZoom", 100)),
+            bool(self.settings.get("scaleWindowWithZoom", True)),
+        )
+        x, y = get_screen_center(init_w, init_h)
         self.window = webview.create_window(
             title=WINDOW_TITLE,
             html=html_content,
             js_api=JsApi(self),
-            width=WINDOW_WIDTH,
-            height=WINDOW_HEIGHT,
+            width=init_w,
+            height=init_h,
             x=x,
             y=y,
             min_size=(500, 420),
@@ -629,6 +746,8 @@ class QuickChatApp:
                 dark=not is_light_skin(self.settings.get("theme", "midnight")),
             )
             self._apply_native_icon(hwnd)
+            if bool(self.settings.get("scaleWindowWithZoom", True)):
+                self._apply_window_zoom()
             self._hook_blur_event()
             active_id = self.settings.get("activePresetId") or (
                 self.settings.get("presets", [{}])[0].get("id", "translate")

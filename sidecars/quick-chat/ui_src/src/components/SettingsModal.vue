@@ -1,6 +1,20 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { X, Plus, Trash2, Check, Keyboard, Sliders, Layers, Zap, Palette, Moon, Sun } from 'lucide-vue-next'
+import {
+  X,
+  Plus,
+  Trash2,
+  Check,
+  Keyboard,
+  Sliders,
+  Layers,
+  Zap,
+  Palette,
+  Moon,
+  Sun,
+  ZoomIn,
+  RotateCcw,
+} from 'lucide-vue-next'
 import PresetIcon from './PresetIcon.vue'
 import CustomSelect, { type SelectOption } from './CustomSelect.vue'
 import HotkeyRecorder from './HotkeyRecorder.vue'
@@ -17,11 +31,15 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', nextSettings: AppSettings): void
   (e: 'preview-theme', skin: ThemeSkin): void
+  (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
 }>()
 
 const activeTab = ref<'presets' | 'appearance' | 'general'>('presets')
 const draft = ref<AppSettings>(JSON.parse(JSON.stringify(props.settings)))
+if (typeof draft.value.uiZoom !== 'number') draft.value.uiZoom = 100
+if (typeof draft.value.scaleWindowWithZoom !== 'boolean') draft.value.scaleWindowWithZoom = true
 const selectedPresetId = ref<string>(draft.value.presets[0]?.id || '')
+const zoomPresets = [80, 90, 100, 110, 125]
 
 const accentPalette = ['#60A5FA', '#F472B6', '#00F0FF', '#4ADE80', '#A78BFA', '#F59E0B', '#FB7185']
 const iconOptions = [
@@ -81,6 +99,24 @@ const startersText = computed({
 function pickTheme(skinId: ThemeSkin) {
   draft.value.theme = skinId
   emit('preview-theme', skinId)
+}
+
+function updateDraftZoom(nextZoom: number) {
+  const clamped = Math.max(70, Math.min(150, Math.round(nextZoom)))
+  draft.value.uiZoom = clamped
+  emit('preview-zoom', clamped, draft.value.scaleWindowWithZoom)
+}
+
+function onZoomSliderInput(e: Event) {
+  const val = Number((e.target as HTMLInputElement).value)
+  if (!Number.isNaN(val)) {
+    updateDraftZoom(val)
+  }
+}
+
+function toggleScaleWindowWithZoom() {
+  draft.value.scaleWindowWithZoom = !draft.value.scaleWindowWithZoom
+  emit('preview-zoom', draft.value.uiZoom, draft.value.scaleWindowWithZoom)
 }
 
 function addPreset() {
@@ -269,8 +305,72 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- TAB 2: Appearance Skins (Instant Live Preview + Dark/Light Sections) -->
+      <!-- TAB 2: Appearance Skins (Zoom + Instant Live Preview + Dark/Light Sections) -->
       <div v-else-if="activeTab === 'appearance'" class="modal-body appearance-body">
+        <div class="zoom-card">
+          <div class="zoom-card-head">
+            <div class="skin-section-head">
+              <ZoomIn :size="13" />
+              <span>介面縮放</span>
+              <span class="skin-count">{{ draft.uiZoom }}%</span>
+            </div>
+            <button
+              v-if="draft.uiZoom !== 100"
+              type="button"
+              class="zoom-reset-link"
+              @click="updateDraftZoom(100)"
+            >
+              <RotateCcw :size="11" />
+              <span>重設 100%</span>
+            </button>
+          </div>
+
+          <div class="zoom-slider-row">
+            <span class="zoom-bound">70%</span>
+            <input
+              type="range"
+              class="zoom-slider"
+              min="70"
+              max="150"
+              step="5"
+              :value="draft.uiZoom"
+              @input="onZoomSliderInput"
+            />
+            <span class="zoom-bound">150%</span>
+          </div>
+
+          <div class="zoom-presets">
+            <button
+              v-for="pct in zoomPresets"
+              :key="pct"
+              type="button"
+              class="zoom-preset-btn"
+              :class="{ active: draft.uiZoom === pct }"
+              @click="updateDraftZoom(pct)"
+            >
+              {{ pct }}%
+            </button>
+          </div>
+
+          <div class="zoom-toggle-row" @click="toggleScaleWindowWithZoom">
+            <div>
+              <div class="toggle-title">視窗隨縮放等比調整尺寸</div>
+              <div class="toggle-desc">
+                縮放介面時以視窗中心為基準同步調整大小，並自動限制在目前螢幕工作區內
+              </div>
+            </div>
+            <button
+              type="button"
+              class="switch"
+              :class="{ on: draft.scaleWindowWithZoom }"
+              role="switch"
+              :aria-checked="draft.scaleWindowWithZoom"
+            >
+              <span class="switch-thumb" />
+            </button>
+          </div>
+        </div>
+
         <div class="skin-section">
           <div class="skin-section-head">
             <Moon :size="13" />
@@ -428,8 +528,8 @@ function handleSave() {
 
         <div class="toggle-row" @click="draft.prewarmEnabled = !draft.prewarmEnabled">
           <div>
-            <div class="toggle-title">背景預熱快取（加快首次回覆）</div>
-            <div class="toggle-desc">切換主題或清空後在背景先暖機 agy，將首字等待降至 ~2.5s</div>
+            <div class="toggle-title">背景預熱啟動（加快首次回覆）</div>
+            <div class="toggle-desc">喚出視窗、切換主題或清空後在背景先啟動 agy（零額外額度消耗），縮短冷啟動等待</div>
           </div>
           <button type="button" class="switch" :class="{ on: draft.prewarmEnabled }" role="switch" :aria-checked="draft.prewarmEnabled">
             <span class="switch-thumb" />
@@ -515,7 +615,7 @@ function handleSave() {
 .modal-card {
   width: 100%;
   max-width: 650px;
-  max-height: 92vh;
+  max-height: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 13px;
@@ -795,6 +895,104 @@ function handleSave() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.zoom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.zoom-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.zoom-reset-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.zoom-reset-link:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.zoom-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.zoom-bound {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.zoom-slider {
+  flex: 1;
+  accent-color: var(--skin-accent);
+  cursor: pointer;
+  height: 4px;
+}
+
+.zoom-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.zoom-preset-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.zoom-preset-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.zoom-preset-btn.active {
+  background: var(--skin-accent-soft);
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.zoom-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+  cursor: pointer;
 }
 
 .skin-section {

@@ -16,6 +16,17 @@ from typing import Any, Callable
 from storage import get_scratch_dir
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+
+
+def _hidden_startupinfo() -> subprocess.STARTUPINFO | None:
+    """Return a STARTUPINFO that hides any console window and avoids focus stealing."""
+    if not hasattr(subprocess, "STARTUPINFO"):
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return si
 
 FALLBACK_MODELS = [
     {"slug": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
@@ -50,6 +61,7 @@ def fetch_available_models() -> list[dict[str, str]]:
             errors="replace",
             timeout=12,
             creationflags=CREATE_NO_WINDOW,
+            startupinfo=_hidden_startupinfo(),
         )
         if res.returncode != 0:
             return FALLBACK_MODELS
@@ -81,6 +93,7 @@ def fetch_model_quota() -> list[dict[str, Any]]:
             errors="replace",
             timeout=12,
             creationflags=CREATE_NO_WINDOW,
+            startupinfo=_hidden_startupinfo(),
         )
         if res.returncode != 0 or not res.stdout.strip():
             return []
@@ -128,6 +141,7 @@ def clean_conversation_async(conversation_id: str | None) -> None:
                 capture_output=True,
                 timeout=15,
                 creationflags=CREATE_NO_WINDOW,
+                startupinfo=_hidden_startupinfo(),
             )
         except Exception:
             pass
@@ -177,8 +191,6 @@ class PresetSession:
     proc: subprocess.Popen[str]
     conversation_id: str | None = None
     first_turn_sent: bool = False
-    warming: bool = False
-    warm_done: threading.Event = field(default_factory=threading.Event)
     busy: bool = False
     current_message_id: str | None = None
     turn_start_time: float = 0.0
@@ -201,9 +213,25 @@ class AgyBridge:
         self._sessions: dict[str, PresetSession] = {}
         self._api_histories: dict[str, list[dict[str, Any]]] = {}
         self._api_cancel: dict[str, threading.Event] = {}
+        self._api_busy: set[str] = set()
+        self._dispatching: set[str] = set()
         self._lock = threading.Lock()
         self._stop_reaper = threading.Event()
         threading.Thread(target=self._reaper_loop, daemon=True, name="QuickChatReaper").start()
+
+    def has_active_streams(self) -> bool:
+        with self._lock:
+            if self._api_busy or self._dispatching:
+                return True
+            return any(sess.busy for sess in self._sessions.values())
+
+    def get_child_pids(self) -> set[int]:
+        with self._lock:
+            return {
+                sess.proc.pid
+                for sess in self._sessions.values()
+                if sess.proc.poll() is None and sess.proc.pid
+            }
 
     def configure(self, idle_reclaim_minutes: int, auto_clean: bool) -> None:
         self._idle_reclaim_minutes = max(0, int(idle_reclaim_minutes))
@@ -218,7 +246,7 @@ class AgyBridge:
             to_reap: list[PresetSession] = []
             with self._lock:
                 for pid, sess in list(self._sessions.items()):
-                    if not sess.busy and not sess.warming and sess.last_activity < cutoff:
+                    if not sess.busy and sess.last_activity < cutoff:
                         to_reap.append(self._sessions.pop(pid))
             for sess in to_reap:
                 self._terminate_session(sess, auto_clean=self._auto_clean)
@@ -263,6 +291,7 @@ class AgyBridge:
             bufsize=1,
             env=env,
             creationflags=CREATE_NO_WINDOW,
+            startupinfo=_hidden_startupinfo(),
         )
 
         session = PresetSession(preset_id=preset_id, model=model, proc=proc)
@@ -316,8 +345,6 @@ class AgyBridge:
                     cid = su.get("conversation_id")
                     if cid:
                         session.conversation_id = cid
-                    if session.warming:
-                        continue
                     if su.get("step_type") == "agent_response":
                         delta = su.get("text_delta")
                         if delta:
@@ -336,18 +363,6 @@ class AgyBridge:
                     if cid:
                         session.conversation_id = cid
                     session.last_activity = time.monotonic()
-                    if session.warming:
-                        session.warming = False
-                        session.busy = False
-                        session.warm_done.set()
-                        self._emit(
-                            {
-                                "type": "status",
-                                "presetId": session.preset_id,
-                                "statusText": "warm",
-                            }
-                        )
-                        continue
 
                     status = res.get("status")
                     msg_id = session.current_message_id
@@ -385,9 +400,6 @@ class AgyBridge:
         except Exception:
             pass
         finally:
-            if session.warming:
-                session.warming = False
-                session.warm_done.set()
             if session.busy and session.current_message_id:
                 msg_id = session.current_message_id
                 session.busy = False
@@ -401,6 +413,19 @@ class AgyBridge:
                         "error": err_tail or "背景 agy 程序意外中斷，請再試一次。",
                     }
                 )
+            else:
+                with self._lock:
+                    is_current = self._sessions.get(session.preset_id) is session
+                    if is_current:
+                        self._sessions.pop(session.preset_id, None)
+                if is_current:
+                    self._emit(
+                        {
+                            "type": "status",
+                            "presetId": session.preset_id,
+                            "statusText": "idle",
+                        }
+                    )
 
     def _build_initial_instructions(self, system_prompt: str) -> str:
         parts = [
@@ -413,44 +438,45 @@ class AgyBridge:
         return "\n\n".join(parts)
 
     def prewarm(self, preset_id: str, system_prompt: str, model: str) -> None:
+        """Spawn the background agy.exe process ahead of time so auth and CLI
+        initialization finish before the user sends a message, with zero LLM
+        round-trip and without blocking send_message."""
+        _ = system_prompt
+
         def _worker() -> None:
+            stale: PresetSession | None = None
             with self._lock:
                 existing = self._sessions.get(preset_id)
-                if existing and existing.proc.poll() is None and existing.model == model:
-                    return
+                if existing and existing.proc.poll() is None:
+                    if existing.busy:
+                        return
+                    if existing.model == model:
+                        existing.last_activity = time.monotonic()
+                        self._emit(
+                            {
+                                "type": "status",
+                                "presetId": preset_id,
+                                "statusText": "warm",
+                            }
+                        )
+                        return
+                    stale = self._sessions.pop(preset_id, None)
                 try:
                     session = self._start_session(preset_id, model)
                 except Exception:
                     return
                 self._sessions[preset_id] = session
 
-            with session.lock:
-                if session.first_turn_sent or session.proc.poll() is not None or not session.proc.stdin:
-                    return
-                session.warming = True
-                session.busy = True
-                session.first_turn_sent = True
-                session.last_activity = time.monotonic()
-                session.warm_done.clear()
-                self._emit(
-                    {
-                        "type": "status",
-                        "presetId": preset_id,
-                        "statusText": "warming",
-                    }
-                )
-                init_text = (
-                    self._build_initial_instructions(system_prompt)
-                    + "\n\n[Init]\nAcknowledge these instructions with the single word: OK"
-                )
-                try:
-                    envelope = {"event": "user", "message": {"content": init_text}}
-                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
-                    session.proc.stdin.flush()
-                except Exception:
-                    session.warming = False
-                    session.busy = False
-                    session.warm_done.set()
+            if stale is not None:
+                self._terminate_session(stale, auto_clean=self._auto_clean)
+
+            self._emit(
+                {
+                    "type": "status",
+                    "presetId": preset_id,
+                    "statusText": "warm",
+                }
+            )
 
         threading.Thread(target=_worker, daemon=True, name=f"AgyPrewarm-{preset_id}").start()
 
@@ -465,6 +491,8 @@ class AgyBridge:
     ) -> None:
         cancel_ev = threading.Event()
         self._api_cancel[preset_id] = cancel_ev
+        with self._lock:
+            self._api_busy.add(preset_id)
         history = self._api_histories.setdefault(preset_id, [])
 
         user_parts: list[dict[str, Any]] = []
@@ -568,6 +596,9 @@ class AgyBridge:
                         "error": f"Gemini API 連線失敗：{exc}",
                     }
                 )
+            finally:
+                with self._lock:
+                    self._api_busy.discard(preset_id)
 
         threading.Thread(target=_stream, daemon=True, name=f"GeminiApi-{preset_id}").start()
 
@@ -587,6 +618,9 @@ class AgyBridge:
             self._send_via_gemini_api(preset_id, message_id, text, system_prompt, gemini_api_key, img_list)
             return
 
+        with self._lock:
+            self._dispatching.add(preset_id)
+
         def _dispatch() -> None:
             try:
                 with self._lock:
@@ -601,9 +635,6 @@ class AgyBridge:
                             self._terminate_session(session, auto_clean=auto_clean)
                         session = self._start_session(preset_id, model)
                         self._sessions[preset_id] = session
-
-                if session.warming:
-                    session.warm_done.wait(timeout=20.0)
 
                 saved_paths = _save_temp_images(img_list)
 
@@ -658,13 +689,14 @@ class AgyBridge:
                         "error": str(exc),
                     }
                 )
+            finally:
+                with self._lock:
+                    self._dispatching.discard(preset_id)
 
         threading.Thread(target=_dispatch, daemon=True, name=f"AgySend-{preset_id}").start()
 
     def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
         session.busy = False
-        session.warming = False
-        session.warm_done.set()
         session.current_message_id = None
         cid = session.conversation_id
         for tmp_file in session.temp_files:
@@ -696,6 +728,7 @@ class AgyBridge:
         if ev:
             ev.set()
         with self._lock:
+            self._api_busy.discard(preset_id)
             session = self._sessions.pop(preset_id, None)
         if session:
             self._terminate_session(session, auto_clean=auto_clean)
@@ -710,6 +743,8 @@ class AgyBridge:
             ev.set()
         self._api_histories.clear()
         with self._lock:
+            self._api_busy.clear()
+            self._dispatching.clear()
             sessions = list(self._sessions.values())
             self._sessions.clear()
         for session in sessions:

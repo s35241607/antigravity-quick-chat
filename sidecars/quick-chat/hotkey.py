@@ -42,8 +42,10 @@ HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
+MONITOR_DEFAULTTONEAREST = 2
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
@@ -86,8 +88,26 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
 user32.GetLastInputInfo.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+if hasattr(user32, "GetDpiForWindow"):
+    user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.GetDpiForWindow.restype = wintypes.UINT
 kernel32.GetTickCount.restype = wintypes.DWORD
 
 VK_MAP: dict[str, int] = {
@@ -508,6 +528,82 @@ def get_screen_center(width: int, height: int) -> tuple[int, int]:
     x = max(20, (sw - width) // 2)
     y = max(20, int((sh - height) * 0.36))
     return x, y
+
+
+def get_window_dpi(hwnd: int) -> int:
+    if hwnd and hasattr(user32, "GetDpiForWindow"):
+        try:
+            dpi = int(user32.GetDpiForWindow(wintypes.HWND(hwnd)))
+            if dpi > 0:
+                return dpi
+        except Exception:
+            pass
+    return 96
+
+
+def resize_window_centered(
+    hwnd: int,
+    logical_width: int,
+    logical_height: int,
+    min_logical_width: int = 500,
+    min_logical_height: int = 420,
+) -> bool:
+    """Resize a Win32 window around its current center using per-monitor DPI,
+    clamped within the current monitor's work area."""
+    if not hwnd:
+        return False
+    try:
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+            return False
+
+        dpi = get_window_dpi(hwnd)
+        dpi_scale = dpi / 96.0
+        min_w = max(100, int(round(min_logical_width * dpi_scale)))
+        min_h = max(100, int(round(min_logical_height * dpi_scale)))
+        target_w = max(min_w, int(round(logical_width * dpi_scale)))
+        target_h = max(min_h, int(round(logical_height * dpi_scale)))
+
+        cx = (rect.left + rect.right) // 2
+        cy = (rect.top + rect.bottom) // 2
+
+        hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST)
+        work_left = 0
+        work_top = 0
+        work_right = int(user32.GetSystemMetrics(0))
+        work_bottom = int(user32.GetSystemMetrics(1))
+        if hmon:
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                work_left = int(mi.rcWork.left)
+                work_top = int(mi.rcWork.top)
+                work_right = int(mi.rcWork.right)
+                work_bottom = int(mi.rcWork.bottom)
+
+        work_w = max(min_w, work_right - work_left)
+        work_h = max(min_h, work_bottom - work_top)
+        target_w = min(target_w, work_w)
+        target_h = min(target_h, work_h)
+
+        new_x = cx - target_w // 2
+        new_y = cy - target_h // 2
+        new_x = max(work_left, min(new_x, work_right - target_w))
+        new_y = max(work_top, min(new_y, work_bottom - target_h))
+
+        return bool(
+            user32.SetWindowPos(
+                wintypes.HWND(hwnd),
+                0,
+                int(new_x),
+                int(new_y),
+                int(target_w),
+                int(target_h),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        )
+    except Exception:
+        return False
 
 
 def set_app_user_model_id(app_id: str = "Antigravity.QuickChat") -> None:

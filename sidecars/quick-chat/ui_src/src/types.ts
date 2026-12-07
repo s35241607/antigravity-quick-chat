@@ -188,6 +188,8 @@ export interface AppSettings {
   hotkey: string
   translateHotkey: string
   theme: ThemeSkin
+  uiZoom: number
+  scaleWindowWithZoom: boolean
   alwaysOnTop: boolean
   hideOnBlur: boolean
   hideAfterCopy: boolean
@@ -248,6 +250,12 @@ export interface PyWebViewApi {
     launchAtLogin: boolean
   }>
   preview_theme: (skinId: string) => Promise<void>
+  preview_zoom: (zoom: number, scaleWindow?: boolean) => Promise<void>
+  set_zoom: (
+    zoom: number,
+    scaleWindow?: boolean,
+    persist?: boolean
+  ) => Promise<{ ok: boolean; uiZoom: number; scaleWindowWithZoom: boolean }>
   refresh_quota: () => Promise<QuotaGroup[]>
   hide_window: () => Promise<void>
   set_file_dialog_open: (open: boolean) => Promise<void>
