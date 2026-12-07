@@ -51,7 +51,7 @@ try {
 }
 
 Write-Host "`n安裝完成！" -ForegroundColor Green
-Write-Host "1. 開啟 Antigravity App 即會自動常駐啟動（預設熱鍵：Alt+Space / 反白翻譯：Alt+Shift+T）。"
+Write-Host "1. 開啟 Antigravity App 即會自動常駐啟動（預設熱鍵：Alt+Space / 反白快選動作：Alt+E）。"
 Write-Host "2. 或直接執行 $SidecarDir\launch.cmd 立即開啟視窗。"
 
 if ($LaunchNow) {

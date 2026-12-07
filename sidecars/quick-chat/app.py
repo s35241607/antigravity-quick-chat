@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +28,10 @@ from hotkey import (
     MultiHotkeyManager,
     ShowSignalListener,
     SingleInstanceLock,
+    activate_window,
     apply_window_chrome,
     capture_selected_text,
+    collapse_selection_to_end,
     copy_to_clipboard,
     force_foreground,
     describe_window,
@@ -34,7 +39,9 @@ from hotkey import (
     get_idle_ms,
     get_root_owner,
     get_screen_center,
+    get_selection_anchor,
     get_startup_enabled,
+    paste_text_to_window,
     resize_window_centered,
     set_app_user_model_id,
     set_startup_enabled,
@@ -42,7 +49,16 @@ from hotkey import (
     set_window_topmost,
     signal_existing_instance,
 )
-from storage import clamp_ui_zoom, get_data_dir, is_light_skin, load_settings, save_settings
+from plugin_loader import PluginManager
+from selection_tooltip import FloatingSelectionTooltip
+from storage import (
+    clamp_ui_zoom,
+    get_data_dir,
+    get_plugins_dir,
+    is_light_skin,
+    load_settings,
+    save_settings,
+)
 from tts_engine import synthesize_data_url
 
 logging.basicConfig(
@@ -127,6 +143,24 @@ class JsApi:
     def copy_text(self, text: str) -> None:
         self._app.copy_text(text)
 
+    def open_url(self, url: str) -> dict[str, Any]:
+        return self._app.open_url(url)
+
+    def paste_to_previous(self, text: str) -> dict[str, Any]:
+        return self._app.paste_to_previous(text)
+
+    def reload_plugins(self) -> list[dict[str, Any]]:
+        return self._app.reload_plugins()
+
+    def run_external_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
+        return self._app.run_external_plugin(plugin_id, arg)
+
+    def open_plugins_folder(self) -> dict[str, Any]:
+        return self._app.open_plugins_folder()
+
+    def create_example_plugin(self) -> dict[str, Any]:
+        return self._app.create_example_plugin()
+
     def synthesize_speech(
         self, text: str, lang: str = "", slow: bool = False
     ) -> dict[str, Any]:
@@ -161,6 +195,9 @@ class QuickChatApp:
         self._blur_hooked = False
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
+        self._prev_hwnd: int = 0
+        self._auto_selected_text: bool = False
+        self._inline_cancel: threading.Event | None = None
         self._active_preset_id: str = str(self.settings.get("activePresetId") or "")
         self._model_overrides: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -176,14 +213,23 @@ class QuickChatApp:
         self.hotkeys = MultiHotkeyManager(
             bindings={
                 "toggle": self.settings.get("hotkey", "Alt+Space"),
-                "translate": self.settings.get("translateHotkey", "Alt+Shift+T"),
+                "translate": self.settings.get("translateHotkey", "Alt+E"),
             },
             callbacks={
                 "toggle": self.toggle_window,
                 "translate": self.trigger_selection_translate,
             },
         )
+        self.plugin_manager = PluginManager()
+        self.external_plugins: list[dict[str, Any]] = self.plugin_manager.discover()
         self.show_signal = ShowSignalListener(on_show=self.show_window)
+        self.selection_tooltip = FloatingSelectionTooltip(
+            get_host_form=lambda: getattr(self.window, "native", None) if self.window else None,
+            on_select_action=self._on_tooltip_select_action,
+            on_custom=self._on_tooltip_custom,
+            on_dismiss=self._on_tooltip_dismiss,
+            on_cancel_busy=self._on_tooltip_cancel_busy,
+        )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
         if not self.window:
@@ -221,11 +267,29 @@ class QuickChatApp:
             "settings": self.settings,
             "models": self.models,
             "quota": self.quota,
+            "externalPlugins": self.external_plugins,
+            "pluginsDir": str(get_plugins_dir()),
             "hotkeyActive": toggle_ok,
             "hotkeyError": toggle_err,
             "translateHotkeyActive": trans_ok,
             "translateHotkeyError": trans_err,
         }
+
+    def reload_plugins(self) -> list[dict[str, Any]]:
+        self.external_plugins = self.plugin_manager.discover()
+        return self.external_plugins
+
+    def run_external_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
+        return self.plugin_manager.run_python_plugin(plugin_id, arg)
+
+    def open_plugins_folder(self) -> dict[str, Any]:
+        self._suppress_blur(2.0)
+        return self.plugin_manager.open_plugins_folder()
+
+    def create_example_plugin(self) -> dict[str, Any]:
+        res = self.plugin_manager.create_example_plugin()
+        self.external_plugins = res.get("plugins", self.external_plugins)
+        return res
 
     def refresh_quota(self) -> list[dict[str, Any]]:
         groups = fetch_model_quota()
@@ -356,7 +420,7 @@ class QuickChatApp:
 
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
         old_hotkey = self.settings.get("hotkey", "Alt+Space")
-        old_trans_hk = self.settings.get("translateHotkey", "Alt+Shift+T")
+        old_trans_hk = self.settings.get("translateHotkey", "Alt+E")
         old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
         old_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
         old_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
@@ -400,7 +464,7 @@ class QuickChatApp:
                 pass
 
         new_hotkey = self.settings.get("hotkey", "Alt+Space")
-        new_trans_hk = self.settings.get("translateHotkey", "Alt+Shift+T")
+        new_trans_hk = self.settings.get("translateHotkey", "Alt+E")
         if new_hotkey != old_hotkey or new_trans_hk != old_trans_hk:
             self.hotkeys.update_hotkeys({"toggle": new_hotkey, "translate": new_trans_hk})
             if self.tray:
@@ -566,14 +630,20 @@ class QuickChatApp:
         log.info("hide on blur (idle %sms) -> pid=%s [%s]", idle_ms_at_blur, fg_pid, who)
         self.hide_window()
 
-    def show_window(self) -> None:
+    def show_window(self, record_previous: bool = True) -> None:
         hwnd = 0
+        if record_previous:
+            own_hwnd = self._get_native_hwnd()
+            fg_hwnd, fg_pid = get_foreground_info()
+            if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
+                self._prev_hwnd = fg_hwnd
         with self._lock:
             if not self.window:
                 return
             try:
                 hwnd = self._get_native_hwnd()
                 self._last_shown_at = time.monotonic()
+                self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)
                 self.window.show()
                 hwnd = self._get_native_hwnd()
@@ -593,6 +663,24 @@ class QuickChatApp:
             always_on_top=bool(self.settings.get("alwaysOnTop", True)),
             hwnd=hwnd,
         )
+        # Also nudge WinForms Activate on the UI thread if Windows held focus during Alt+Space
+        try:
+            native = getattr(self.window, "native", None) if self.window else None
+            if native is not None and hwnd and get_foreground_info()[0] != hwnd:
+                from System import Action  # type: ignore
+
+                def _activate() -> None:
+                    try:
+                        native.Activate()
+                    except Exception:
+                        pass
+
+                if native.InvokeRequired:
+                    native.BeginInvoke(Action(_activate))
+                else:
+                    _activate()
+        except Exception:
+            pass
         try:
             if self.window:
                 self.window.evaluate_js("window.__quickChatFocus && window.__quickChatFocus();")
@@ -622,11 +710,178 @@ class QuickChatApp:
         finally:
             self._toggle_lock.release()
 
+    @staticmethod
+    def _extract_clean_replacement(raw: str) -> str:
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        m_main = re.search(r"\[MAIN[^\]]*\](.*?)\[/MAIN\]", text, flags=re.DOTALL | re.IGNORECASE)
+        if m_main:
+            return m_main.group(1).strip()
+        m_item = re.search(r"\[ITEM[^\]]*\](.*?)\[/ITEM\]", text, flags=re.DOTALL | re.IGNORECASE)
+        if m_item:
+            return m_item.group(1).strip()
+        # Strip wrapping markdown code fence if the entire output is fenced
+        m_fence = re.match(r"^```[a-zA-Z0-9_-]*\s*\n(.*?)\n```\s*$", text, flags=re.DOTALL)
+        if m_fence:
+            return m_fence.group(1).strip()
+        return text
+
+    def _on_tooltip_cancel_busy(self) -> None:
+        if self._inline_cancel is not None:
+            self._inline_cancel.set()
+            self._inline_cancel = None
+        threading.Thread(target=self.bridge.cancel_inline, daemon=True, name="InlineCancel").start()
+
+    def _on_tooltip_select_action(self, action_id: str, text: str) -> None:
+        self._auto_selected_text = False
+        actions = self.settings.get("selectionActions") or []
+        action = next((a for a in actions if a.get("id") == action_id), None) or (
+            actions[0] if actions else {}
+        )
+        out_mode = str(action.get("outputMode") or "replace").lower()
+
+        if out_mode == "replace":
+            action_name = str(action.get("name") or "處理文字")
+            target_hwnd = self._prev_hwnd
+            preset = self._find_preset(str(action.get("presetId") or "translate"))
+            model = (
+                preset.get("model")
+                or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+            )
+            api_key = str(self.settings.get("geminiApiKey") or "")
+            action_prompt = str(action.get("prompt") or "").strip()
+            if not action_prompt:
+                action_prompt = (
+                    "若原文為非繁體中文，請翻譯成自然流暢的繁體中文（台灣用語）；"
+                    "若原文為繁體中文，請翻譯成自然道地的英文。"
+                )
+
+            direct_prompt = (
+                "你正在執行原地文字替換功能。"
+                "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
+                "絕對不要加上任何前言、解釋、引號、Markdown 標記、補充說明或 [MAIN]/[ITEM] 標籤。\n\n"
+                f"[動作指令]\n{action_prompt}\n\n"
+                f"[原始文字]\n{text}"
+            )
+            system_prompt = (
+                "你是專業的即時文字替換助手。一律只輸出可直接貼上替換的最終文字本體，"
+                "不加任何額外說明、標籤或格式包裝。"
+            )
+
+            if self._inline_cancel is not None:
+                self._inline_cancel.set()
+            cancel_ev = threading.Event()
+            self._inline_cancel = cancel_ev
+
+            self.selection_tooltip.show_busy(action_name)
+
+            def _on_done(resp_text: str, err: str | None) -> None:
+                if cancel_ev.is_set():
+                    return
+                if err:
+                    log.warning("inline replace failed: %s", err)
+                    self.selection_tooltip.show_error(err)
+                    return
+                cleaned = self._extract_clean_replacement(resp_text)
+                if not cleaned:
+                    self.selection_tooltip.show_error("模型未回傳可替換的文字")
+                    return
+                self.selection_tooltip.hide(restore_prev=False)
+                time.sleep(0.06)
+                ok = paste_text_to_window(target_hwnd, cleaned)
+                log.info(
+                    "inline replace [%s] pasted=%s (hwnd=%s, chars=%d)",
+                    action_name, ok, target_hwnd, len(cleaned),
+                )
+
+            self.bridge.run_inline_oneshot(
+                prompt_text=direct_prompt,
+                system_prompt=system_prompt,
+                model=model,
+                gemini_api_key=api_key,
+                cancel_event=cancel_ev,
+                on_complete=_on_done,
+            )
+            return
+
+        # Chat output mode -> hide tooltip and open Quick Chat window
+        self.selection_tooltip.hide(restore_prev=False)
+
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False)
+            self._emit_action_to_js(
+                {
+                    "type": "runSelectionAction",
+                    "actionId": action_id,
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipRunAction").start()
+
+    def _on_tooltip_custom(self, text: str) -> None:
+        self._auto_selected_text = False
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False)
+            self._emit_action_to_js(
+                {
+                    "type": "selectionAction",
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipCustomAction").start()
+
+    def _on_tooltip_dismiss(self, restore_prev: bool) -> None:
+        was_auto = self._auto_selected_text
+        self._auto_selected_text = False
+        if restore_prev and self._prev_hwnd:
+            target = self._prev_hwnd
+            fn = collapse_selection_to_end if was_auto else activate_window
+            threading.Thread(target=fn, args=(target,), daemon=True).start()
+
     def trigger_selection_translate(self) -> None:
-        log.info("selection translate triggered")
-        text = capture_selected_text(restore_previous=True)
-        self.show_window()
-        self._emit_action_to_js({"type": "translateSelection", "text": text})
+        log.info("selection action triggered")
+        own_hwnd = self._get_native_hwnd()
+        fg_hwnd, fg_pid = get_foreground_info()
+        if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
+            self._prev_hwnd = fg_hwnd
+        anchor = get_selection_anchor(self._prev_hwnd)
+        captured = capture_selected_text(restore_previous=True, fallback_to_start=True)
+        if isinstance(captured, tuple):
+            text, auto_selected = captured
+        else:
+            text, auto_selected = captured, False
+        self._auto_selected_text = auto_selected
+        mode = self.settings.get("selectionActionMode", "tooltip")
+
+        if mode == "tooltip" and text:
+            # Prewarm background inline agy process while user picks an action
+            if self.settings.get("prewarmEnabled", True) and not (self.settings.get("geminiApiKey") or "").strip():
+                model = self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+                self.bridge.prewarm("__inline__", "", model)
+            actions = self.settings.get("selectionActions") or []
+            skin = str(self.settings.get("theme") or "midnight")
+            zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+            if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
+                return
+
+        self.show_window(record_previous=False)
+        if mode == "direct-translate":
+            self._emit_action_to_js({"type": "translateSelection", "text": text})
+        else:
+            self._emit_action_to_js(
+                {
+                    "type": "selectionAction",
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
 
     def toggle_always_on_top(self, value: bool) -> None:
         self.settings["alwaysOnTop"] = bool(value)
@@ -648,6 +903,39 @@ class QuickChatApp:
 
     def copy_text(self, text: str) -> None:
         copy_to_clipboard(text)
+
+    def open_url(self, url: str) -> dict[str, Any]:
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "網址不可為空"}
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return {"ok": False, "error": "僅支援 http:// 或 https:// 網址"}
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(cleaned)  # type: ignore[attr-defined]
+            else:
+                webbrowser.open(cleaned, new=2)
+            log.info("open_url -> %s", cleaned)
+            return {"ok": True}
+        except Exception as exc:
+            log.exception("open_url failed: %s", cleaned)
+            return {"ok": False, "error": str(exc)}
+
+    def paste_to_previous(self, text: str) -> dict[str, Any]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "沒有可貼上的內容"}
+        target_hwnd = self._prev_hwnd
+        self.hide_window()
+        if not target_hwnd:
+            copy_to_clipboard(cleaned)
+            return {"ok": False, "error": "已複製到剪貼簿，但找不到先前的視窗"}
+        ok = paste_text_to_window(target_hwnd, cleaned)
+        if ok:
+            log.info("paste_to_previous succeeded (hwnd=%s)", target_hwnd)
+            return {"ok": True}
+        return {"ok": False, "error": "已複製到剪貼簿，但無法自動貼回原視窗"}
 
     def _on_window_closing(self) -> bool:
         if self._closing:
@@ -681,6 +969,7 @@ class QuickChatApp:
         self._closing = True
         self.show_signal.stop()
         self.hotkeys.stop()
+        self.selection_tooltip.dispose()
         auto_clean = bool(self.settings.get("autoCleanConversations", True))
         self.bridge.cleanup_all(auto_clean=auto_clean)
         if self.tray:

@@ -4,8 +4,11 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  Copy,
   CornerDownLeft,
   Eraser,
+  ExternalLink,
+  Globe,
   ImagePlus,
   Minus,
   Moon,
@@ -13,29 +16,50 @@ import {
   Pin,
   PinOff,
   Plus,
+  Puzzle,
   RefreshCw,
   Settings,
   Sun,
   Terminal,
+  Wrench,
   X,
   Zap,
 } from 'lucide-vue-next'
 import MessageBubble from './components/MessageBubble.vue'
 import PresetIcon from './components/PresetIcon.vue'
+import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
+import {
+  LOCAL_SLASH_COMMANDS,
+  buildCalcResult,
+  detectInstantSuggestions,
+  expandPluginTemplate,
+  runLocalSlashCommand,
+} from './utils/localTools'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
+import {
+  DEFAULT_SELECTION_ACTIONS,
+  DEFAULT_WEB_SHORTCUTS,
+  resolveShortcutUrl,
+} from './utils/webShortcuts'
 import {
   THEME_SKINS,
   type AppSettings,
   type ChatMessage,
+  type CustomSlashPlugin,
+  type ExternalPluginMeta,
   type HostActionPayload,
   type ImageAttachment,
+  type InstantSuggestion,
+  type LocalToolResult,
   type ModelOption,
   type Preset,
   type QuotaGroup,
+  type SelectionAction,
   type StreamEventPayload,
   type ThemeSkin,
+  type WebShortcut,
 } from './types'
 
 const MIN_ZOOM = 70
@@ -43,7 +67,8 @@ const MAX_ZOOM = 150
 
 const defaultSettings: AppSettings = {
   hotkey: 'Alt+Space',
-  translateHotkey: 'Alt+Shift+T',
+  translateHotkey: 'Alt+E',
+  selectionActionMode: 'tooltip',
   theme: 'midnight',
   uiZoom: 100,
   scaleWindowWithZoom: true,
@@ -58,6 +83,10 @@ const defaultSettings: AppSettings = {
   prewarmEnabled: true,
   geminiApiKey: '',
   activePresetId: 'translate',
+  webShortcuts: JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS)),
+  selectionActions: JSON.parse(JSON.stringify(DEFAULT_SELECTION_ACTIONS)),
+  disabledLocalTools: [],
+  customPlugins: [],
   presets: [
     {
       id: 'translate',
@@ -115,6 +144,8 @@ const models = ref<ModelOption[]>([
   { slug: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
 ])
 const quotaGroups = ref<QuotaGroup[]>([])
+const externalPlugins = ref<ExternalPluginMeta[]>([])
+const pluginsDir = ref('')
 const refreshingQuota = ref(false)
 let lastQuotaFetchAt = 0
 
@@ -134,6 +165,11 @@ const showModelMenu = ref(false)
 const showSkinMenu = ref(false)
 const zoomPreviewDirty = ref(false)
 let zoomPersistTimer: number | null = null
+const pendingSelection = ref('')
+const hasPrevWindow = ref(true)
+const slashActiveIdx = ref(0)
+const slashPaletteRef = ref<HTMLElement | null>(null)
+let lastSlashPointer = { x: -1, y: -1 }
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
@@ -356,12 +392,238 @@ const hotkeyParts = computed(() =>
   (settings.value.hotkey || 'Alt+Space').split('+').map((s) => s.trim())
 )
 
-const showSlashHint = computed(() => {
-  const trimmed = inputText.value.trim()
-  return trimmed.startsWith('/') && '/clear'.startsWith(trimmed.toLowerCase())
+interface SlashPaletteItem {
+  id: string
+  kind: 'web' | 'tool' | 'plugin' | 'builtin'
+  cmd: string
+  title: string
+  subtitle: string
+  shortcut?: WebShortcut
+  customPlugin?: CustomSlashPlugin
+  externalPlugin?: ExternalPluginMeta
+  needsArg?: boolean
+}
+
+const parsedSlash = computed(() => {
+  const raw = inputText.value.trimStart()
+  if (!raw.startsWith('/')) return null
+  const spaceIdx = raw.search(/\s/)
+  const cmd = (spaceIdx === -1 ? raw.slice(1) : raw.slice(1, spaceIdx)).toLowerCase()
+  const arg = spaceIdx === -1 ? '' : raw.slice(spaceIdx + 1)
+  return { cmd, arg, hasSpace: spaceIdx !== -1 }
 })
 
-const canSend = computed(() => Boolean(inputText.value.trim() || pendingImages.value.length > 0))
+const disabledToolSet = computed(
+  () => new Set((settings.value.disabledLocalTools || []).map((d) => d.toLowerCase()))
+)
+
+const enabledLocalTools = computed(() =>
+  LOCAL_SLASH_COMMANDS.filter((t) => !disabledToolSet.value.has(t.cmd))
+)
+
+const enabledCustomPlugins = computed(() =>
+  (settings.value.customPlugins || []).filter((p) => p.enabled && p.cmd.trim())
+)
+
+const enabledExternalPlugins = computed(() =>
+  externalPlugins.value.filter(
+    (p) => !p.error && p.cmd.trim() && !disabledToolSet.value.has(p.id.toLowerCase())
+  )
+)
+
+const slashPaletteItems = computed<SlashPaletteItem[]>(() => {
+  const parsed = parsedSlash.value
+  if (!parsed) return []
+  const { cmd, arg, hasSpace } = parsed
+  const shortcuts = settings.value.webShortcuts || []
+  const items: SlashPaletteItem[] = []
+
+  const stripCmdUsage = (usage: string) => usage.replace(/^\/\S+\s*/, '').trim()
+
+  // If user already typed "/cmd arg", narrow to exact command match
+  if (hasSpace && cmd) {
+    const exactWeb = shortcuts.find((s) => s.keyword.toLowerCase() === cmd)
+    if (exactWeb) {
+      return [
+        {
+          id: `web-${exactWeb.id}`,
+          kind: 'web',
+          cmd: exactWeb.keyword,
+          title: exactWeb.name,
+          subtitle: resolveShortcutUrl(exactWeb, arg),
+          shortcut: exactWeb,
+        },
+      ]
+    }
+    const exactCustom = enabledCustomPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
+    if (exactCustom) {
+      return [
+        {
+          id: `plug-${exactCustom.id}`,
+          kind: 'plugin',
+          cmd: exactCustom.cmd,
+          title: exactCustom.name,
+          subtitle: exactCustom.description || (exactCustom.kind === 'prompt' ? '自訂 AI 指令' : '本地文字片段'),
+          customPlugin: exactCustom,
+        },
+      ]
+    }
+    const exactExt = enabledExternalPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
+    if (exactExt) {
+      return [
+        {
+          id: `ext-${exactExt.id}`,
+          kind: 'plugin',
+          cmd: exactExt.cmd,
+          title: exactExt.name,
+          subtitle: exactExt.description || `${exactExt.fileName}`,
+          externalPlugin: exactExt,
+        },
+      ]
+    }
+    const exactTool = enabledLocalTools.value.find((t) => t.cmd === cmd)
+    if (exactTool) {
+      return [
+        {
+          id: `tool-${exactTool.cmd}`,
+          kind: 'tool',
+          cmd: exactTool.cmd,
+          title: stripCmdUsage(exactTool.usage),
+          subtitle: exactTool.description,
+        },
+      ]
+    }
+    return []
+  }
+
+  // 1. Web shortcuts
+  for (const sc of shortcuts) {
+    const kw = sc.keyword.toLowerCase()
+    if (!cmd || kw.includes(cmd) || sc.name.toLowerCase().includes(cmd)) {
+      items.push({
+        id: `web-${sc.id}`,
+        kind: 'web',
+        cmd: sc.keyword,
+        title: sc.name,
+        subtitle: resolveShortcutUrl(sc, arg),
+        shortcut: sc,
+      })
+    }
+  }
+
+  // 2. Custom & External Plugins
+  for (const p of enabledCustomPlugins.value) {
+    const kw = p.cmd.toLowerCase()
+    if (
+      !cmd ||
+      kw.includes(cmd) ||
+      p.name.toLowerCase().includes(cmd) ||
+      p.description.toLowerCase().includes(cmd)
+    ) {
+      items.push({
+        id: `plug-${p.id}`,
+        kind: 'plugin',
+        cmd: p.cmd,
+        title: p.name,
+        subtitle: p.description || (p.kind === 'prompt' ? '自訂 AI 指令' : '本地文字片段'),
+        customPlugin: p,
+        needsArg: p.kind === 'prompt' && /\{\{input\}\}|\{input\}/i.test(p.template),
+      })
+    }
+  }
+  for (const ext of enabledExternalPlugins.value) {
+    const kw = ext.cmd.toLowerCase()
+    if (
+      !cmd ||
+      kw.includes(cmd) ||
+      ext.name.toLowerCase().includes(cmd) ||
+      ext.description.toLowerCase().includes(cmd)
+    ) {
+      items.push({
+        id: `ext-${ext.id}`,
+        kind: 'plugin',
+        cmd: ext.cmd,
+        title: ext.name,
+        subtitle: ext.description || ext.fileName,
+        externalPlugin: ext,
+      })
+    }
+  }
+
+  // 3. Enabled built-in local tools
+  const noArgCmds = new Set(['ts', 'uuid', 'pass'])
+  for (const t of enabledLocalTools.value) {
+    if (!cmd || t.cmd.includes(cmd) || t.description.toLowerCase().includes(cmd)) {
+      items.push({
+        id: `tool-${t.cmd}`,
+        kind: 'tool',
+        cmd: t.cmd,
+        title: stripCmdUsage(t.usage),
+        subtitle: t.description,
+        needsArg: !noArgCmds.has(t.cmd),
+      })
+    }
+  }
+
+  // 4. Built-in /clear
+  if (!cmd || 'clear'.includes(cmd)) {
+    items.push({
+      id: 'builtin-clear',
+      kind: 'builtin',
+      cmd: 'clear',
+      title: '清空目前對話',
+      subtitle: `清空「${activePreset.value.name}」並重設上下文`,
+    })
+  }
+
+  return items
+})
+
+watch(slashPaletteItems, () => {
+  slashActiveIdx.value = 0
+  nextTick(() => {
+    if (slashPaletteRef.value) slashPaletteRef.value.scrollTop = 0
+  })
+})
+
+watch(slashActiveIdx, () => {
+  nextTick(() => {
+    const container = slashPaletteRef.value
+    if (!container) return
+    const activeEl = container.querySelector<HTMLElement>('.slash-row.active')
+    if (!activeEl) return
+    const cTop = container.scrollTop
+    const cBottom = cTop + container.clientHeight
+    const elTop = activeEl.offsetTop
+    const elBottom = elTop + activeEl.offsetHeight
+    if (elTop < cTop + 4) {
+      container.scrollTop = Math.max(0, elTop - 5)
+    } else if (elBottom > cBottom - 4) {
+      container.scrollTop = elBottom - container.clientHeight + 5
+    }
+  })
+})
+
+function handleSlashMouseMove(idx: number, e: MouseEvent) {
+  if (e.clientX === lastSlashPointer.x && e.clientY === lastSlashPointer.y) return
+  lastSlashPointer = { x: e.clientX, y: e.clientY }
+  if (slashActiveIdx.value !== idx) {
+    slashActiveIdx.value = idx
+  }
+}
+
+const instantSuggestions = computed<InstantSuggestion[]>(() => {
+  if (slashPaletteItems.value.length > 0) return []
+  return detectInstantSuggestions(
+    inputText.value,
+    settings.value.webShortcuts || [],
+    settings.value.disabledLocalTools || []
+  )
+})
+
+const canSend = computed(() =>
+  Boolean(inputText.value.trim() || pendingImages.value.length > 0)
+)
 
 function selectModel(slug: string) {
   const pid = activePreset.value?.id || ''
@@ -525,26 +787,322 @@ async function handleClear() {
   focusInput()
 }
 
-async function handleSend(prefill?: string) {
+async function openExternalUrl(url: string, label = '網頁') {
+  if (!url) return
+  if (window.pywebview?.api?.open_url) {
+    const res = await window.pywebview.api.open_url(url)
+    if (!res.ok) {
+      showToast(res.error || '無法開啟網址')
+      return
+    }
+  } else {
+    window.open(url, '_blank', 'noopener')
+  }
+  showToast(`已開啟「${label}」`)
+  if (!settings.value.alwaysOnTop) {
+    window.setTimeout(() => handleHide(), 120)
+  }
+}
+
+function appendLocalToolCard(userLabel: string, result: LocalToolResult) {
+  const pid = activePreset.value.id
+  if (!messagesByPreset[pid]) messagesByPreset[pid] = []
+  messagesByPreset[pid].push(
+    {
+      id: `u-tool-${Date.now()}`,
+      role: 'user',
+      content: userLabel,
+      actionLabel: '本地工具',
+      timestamp: Date.now(),
+    },
+    {
+      id: `a-tool-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      role: 'assistant',
+      content: result.primaryCopy || '',
+      toolResult: result,
+      timestamp: Date.now(),
+    }
+  )
+  scrollToBottom(true)
+}
+
+async function handleInstantOpen(s: InstantSuggestion) {
+  if (!s.url) return
+  await openExternalUrl(s.url, s.badge)
+  inputText.value = ''
+  resizeTextarea()
+}
+
+async function handleInstantCopy(s: InstantSuggestion) {
+  if (!s.copyValue) return
+  await handleCopy(s.copyValue)
+  showToast(`已複製 ${s.badge}`)
+  if (settings.value.hideAfterCopy) {
+    window.setTimeout(() => handleHide(), 120)
+  }
+}
+
+function handleInstantExpand(s: InstantSuggestion) {
+  if (!s.toolResult) return
+  appendLocalToolCard(inputText.value.trim(), s.toolResult)
+  inputText.value = ''
+  resizeTextarea()
+  focusInput()
+}
+
+async function runCustomSlashPlugin(
+  plugin: { name: string; cmd: string; kind: 'prompt' | 'snippet'; presetId?: string; template: string; autoCopy?: boolean },
+  arg: string
+) {
+  const expanded = expandPluginTemplate(plugin.template || '', arg)
+  inputText.value = ''
+  resizeTextarea()
+
+  if (plugin.kind === 'snippet') {
+    const res: LocalToolResult = {
+      title: plugin.name,
+      subtitle: `/${plugin.cmd}`,
+      kind: 'plugin',
+      items: [
+        {
+          label: '文字片段',
+          value: expanded,
+          mono: true,
+          codeLang: expanded.includes('\n') ? 'text' : undefined,
+        },
+      ],
+      primaryCopy: expanded,
+    }
+    appendLocalToolCard(`/${plugin.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`, res)
+    if (plugin.autoCopy !== false && expanded) {
+      await handleCopy(expanded)
+      showToast(`已複製「${plugin.name}」`)
+    }
+    focusInput()
+    return
+  }
+
+  // Prompt plugin -> run on target preset via AI
+  const targetPreset = settings.value.presets.find((p) => p.id === plugin.presetId)
+  if (targetPreset) {
+    selectPreset(targetPreset.id)
+  }
+  nextTick(() => {
+    handleSend(expanded, {
+      displayContent: arg.trim() || `/${plugin.cmd}`,
+      actionLabel: plugin.name,
+    })
+  })
+}
+
+async function runExternalSlashPlugin(ext: ExternalPluginMeta, arg: string) {
+  if (ext.runtime === 'json') {
+    await runCustomSlashPlugin(
+      {
+        name: ext.name,
+        cmd: ext.cmd,
+        kind: ext.kind || 'snippet',
+        presetId: ext.presetId,
+        template: ext.template || '',
+        autoCopy: ext.autoCopy,
+      },
+      arg
+    )
+    return
+  }
+
+  const label = `/${ext.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`
+  inputText.value = ''
+  resizeTextarea()
+  if (!window.pywebview?.api?.run_external_plugin) {
+    showToast('外部 Python Plugin 需在 Sidecar 環境執行')
+    return
+  }
+  const resp = await window.pywebview.api.run_external_plugin(ext.id, arg)
+  if (resp.result) {
+    appendLocalToolCard(label, resp.result)
+    if (resp.ok && resp.result.primaryCopy) {
+      await handleCopy(resp.result.primaryCopy)
+      showToast(`已執行「${ext.name}」並複製主要結果`)
+    }
+  } else if (!resp.ok) {
+    showToast(resp.error || '外掛執行失敗')
+  }
+  focusInput()
+}
+
+async function handleReloadPlugins() {
+  if (!window.pywebview?.api?.reload_plugins) return
+  const list = await window.pywebview.api.reload_plugins()
+  if (Array.isArray(list)) {
+    externalPlugins.value = list
+    showToast(`已重新載入 ${list.length} 個外部外掛`)
+  }
+}
+
+async function executeSlashPaletteItem(item: SlashPaletteItem) {
+  const arg = parsedSlash.value?.arg || ''
+  if (item.kind === 'builtin' && item.cmd === 'clear') {
+    await handleClear()
+    return
+  }
+  if (item.kind === 'web' && item.shortcut) {
+    const url = resolveShortcutUrl(item.shortcut, arg)
+    inputText.value = ''
+    resizeTextarea()
+    await openExternalUrl(url, item.shortcut.name)
+    focusInput()
+    return
+  }
+  if (item.kind === 'plugin') {
+    if (item.needsArg && !arg.trim()) {
+      inputText.value = `/${item.cmd} `
+      resizeTextarea()
+      focusInput()
+      return
+    }
+    if (item.customPlugin) {
+      await runCustomSlashPlugin(item.customPlugin, arg)
+      return
+    }
+    if (item.externalPlugin) {
+      await runExternalSlashPlugin(item.externalPlugin, arg)
+      return
+    }
+  }
+  if (item.kind === 'tool') {
+    if (item.needsArg && !arg.trim()) {
+      inputText.value = `/${item.cmd} `
+      resizeTextarea()
+      focusInput()
+      return
+    }
+    const res = await runLocalSlashCommand(item.cmd, arg)
+    if (res) {
+      const label = inputText.value.trim() || `/${item.cmd}`
+      appendLocalToolCard(label, res)
+      if (res.primaryCopy && (item.cmd === 'uuid' || item.cmd === 'calc' || item.cmd === 'pass')) {
+        await handleCopy(res.primaryCopy)
+        showToast(`已複製：${res.primaryCopy.slice(0, 32)}`)
+      }
+      inputText.value = ''
+      resizeTextarea()
+      focusInput()
+    }
+  }
+}
+
+async function tryRunSlashInput(rawInput: string): Promise<boolean> {
+  if (!rawInput.startsWith('/')) return false
+  const spaceIdx = rawInput.search(/\s/)
+  const cmd = (spaceIdx === -1 ? rawInput.slice(1) : rawInput.slice(1, spaceIdx)).toLowerCase()
+  const arg = spaceIdx === -1 ? '' : rawInput.slice(spaceIdx + 1)
+
+  if (cmd === 'clear') {
+    await handleClear()
+    return true
+  }
+
+  const exactWeb = (settings.value.webShortcuts || []).find(
+    (s) => s.keyword.toLowerCase() === cmd
+  )
+  if (exactWeb) {
+    const url = resolveShortcutUrl(exactWeb, arg)
+    inputText.value = ''
+    resizeTextarea()
+    await openExternalUrl(url, exactWeb.name)
+    focusInput()
+    return true
+  }
+
+  const exactCustom = enabledCustomPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
+  if (exactCustom) {
+    await runCustomSlashPlugin(exactCustom, arg)
+    return true
+  }
+
+  const exactExt = enabledExternalPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
+  if (exactExt) {
+    await runExternalSlashPlugin(exactExt, arg)
+    return true
+  }
+
+  const exactTool = enabledLocalTools.value.find((t) => t.cmd === cmd)
+  if (exactTool) {
+    const res = await runLocalSlashCommand(cmd, arg)
+    if (res) {
+      appendLocalToolCard(rawInput, res)
+      if (res.primaryCopy && (cmd === 'uuid' || cmd === 'calc' || cmd === 'pass')) {
+        await handleCopy(res.primaryCopy)
+        showToast(`已複製：${res.primaryCopy.slice(0, 32)}`)
+      }
+      inputText.value = ''
+      resizeTextarea()
+      focusInput()
+      return true
+    }
+  }
+
+  if (slashPaletteItems.value.length > 0) {
+    const chosen = slashPaletteItems.value[slashActiveIdx.value] || slashPaletteItems.value[0]
+    if (chosen) {
+      await executeSlashPaletteItem(chosen)
+      return true
+    }
+  }
+
+  return false
+}
+
+async function handleSend(
+  prefill?: string,
+  options?: { displayContent?: string; actionLabel?: string }
+) {
   const rawInput = (prefill !== undefined ? prefill : inputText.value).trim()
   const attached = prefill !== undefined ? [] : [...pendingImages.value]
 
   if (!rawInput && attached.length === 0) return
 
-  if (rawInput.toLowerCase() === '/clear' && attached.length === 0) {
-    await handleClear()
-    return
+  if (prefill === undefined && attached.length === 0) {
+    if (rawInput.startsWith('/')) {
+      const handled = await tryRunSlashInput(rawInput)
+      if (handled) return
+    }
+    if (rawInput.startsWith('=') && rawInput.length > 1) {
+      const calcRes = buildCalcResult(rawInput.slice(1))
+      if (calcRes && calcRes.primaryCopy) {
+        appendLocalToolCard(rawInput, calcRes)
+        await handleCopy(calcRes.primaryCopy)
+        showToast(`已計算並複製：${calcRes.primaryCopy}`)
+        inputText.value = ''
+        resizeTextarea()
+        focusInput()
+        return
+      }
+    }
+  }
+
+  // If user typed a custom instruction while a selection bar is active, combine them cleanly
+  let promptToSend = rawInput
+  let displayContent = options?.displayContent ?? rawInput
+  let actionLabel = options?.actionLabel
+  if (prefill === undefined && pendingSelection.value.trim() && rawInput) {
+    const sel = pendingSelection.value.trim()
+    promptToSend = `${rawInput}\n\n---\n${sel}`
+    displayContent = sel
+    actionLabel = rawInput
+    pendingSelection.value = ''
   }
 
   const pid = activePreset.value.id
   if (streamingByPreset[pid]) return
 
   const effectiveText =
-    rawInput ||
+    promptToSend ||
     (pid === 'translate' ? '請辨識並翻譯這張圖片中的所有文字。' : '請說明這張圖片的內容。')
 
   // Save to per-preset prompt history for Up-arrow recall
-  if (rawInput) {
+  if (rawInput && prefill === undefined) {
     if (!historyByPreset[pid]) historyByPreset[pid] = []
     const hist = historyByPreset[pid]
     if (hist[hist.length - 1] !== rawInput) {
@@ -559,7 +1117,8 @@ async function handleSend(prefill?: string) {
   const userMsg: ChatMessage = {
     id: `u-${Date.now()}`,
     role: 'user',
-    content: effectiveText,
+    content: displayContent || effectiveText,
+    actionLabel,
     images: attached.length ? attached : undefined,
     timestamp: Date.now(),
   }
@@ -716,7 +1275,75 @@ function handleStreamEvent(payload: StreamEventPayload) {
   }
 }
 
+async function handlePasteBack(text: string) {
+  const cleaned = (text || '').trim()
+  if (!cleaned) return
+  if (window.pywebview?.api?.paste_to_previous) {
+    const res = await window.pywebview.api.paste_to_previous(cleaned)
+    if (!res.ok) {
+      showToast(res.error || '已複製到剪貼簿')
+    }
+  } else {
+    await handleCopy(cleaned)
+    showToast('已複製回覆')
+  }
+}
+
+async function pasteLatestReply() {
+  const latest = getLatestAssistantReply()
+  if (!latest) return
+  await handlePasteBack(latest.primaryText)
+}
+
+function runSelectionAction(action: SelectionAction) {
+  const selected = pendingSelection.value.trim()
+  if (!selected) return
+  pendingSelection.value = ''
+
+  const targetPreset = settings.value.presets.find((p) => p.id === action.presetId)
+  if (targetPreset) {
+    selectPreset(targetPreset.id)
+  }
+
+  const promptText = action.prompt.trim()
+    ? `${action.prompt.trim()}\n\n---\n${selected}`
+    : selected
+
+  nextTick(() => {
+    handleSend(promptText, {
+      displayContent: selected,
+      actionLabel: action.name,
+    })
+  })
+}
+
 function handleHostAction(payload: HostActionPayload) {
+  if (payload.hasPrevWindow !== undefined) {
+    hasPrevWindow.value = Boolean(payload.hasPrevWindow)
+  }
+  if (payload.type === 'runSelectionAction') {
+    const text = (payload.text || '').trim()
+    const actions = settings.value.selectionActions || []
+    const act = actions.find((a) => a.id === payload.actionId) || actions[0]
+    if (text && act) {
+      pendingSelection.value = text
+      runSelectionAction(act)
+    } else {
+      focusInput()
+    }
+    return
+  }
+  if (payload.type === 'selectionAction') {
+    const text = (payload.text || '').trim()
+    if (text) {
+      pendingSelection.value = text
+      focusInput()
+    } else {
+      showToast('未偵測到反白文字，可直接輸入提問')
+      focusInput()
+    }
+    return
+  }
   if (payload.type === 'translateSelection') {
     const translatePreset = settings.value.presets.find((p) => p.id === 'translate')
     if (translatePreset) {
@@ -781,14 +1408,33 @@ async function handleOpenLogin() {
 }
 
 function handleComposerKeydown(e: KeyboardEvent) {
+  if (slashPaletteItems.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      slashActiveIdx.value = (slashActiveIdx.value + 1) % slashPaletteItems.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      slashActiveIdx.value =
+        (slashActiveIdx.value - 1 + slashPaletteItems.value.length) %
+        slashPaletteItems.value.length
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const item = slashPaletteItems.value[slashActiveIdx.value] || slashPaletteItems.value[0]
+      if (item) {
+        inputText.value = item.cmd === 'clear' ? '/clear' : `/${item.cmd} `
+        resizeTextarea()
+      }
+      return
+    }
+  }
+
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     handleSend()
-    return
-  }
-  if (e.key === 'Tab' && showSlashHint.value) {
-    e.preventDefault()
-    inputText.value = '/clear'
     return
   }
 
@@ -827,16 +1473,46 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       focusInput()
     } else if (showSettings.value) {
       handleCloseSettings()
+    } else if (pendingSelection.value) {
+      pendingSelection.value = ''
+      focusInput()
     } else {
       handleHide()
     }
     return
   }
 
+  // Number keys 1-9 execute Selection Action immediately when composer is empty
+  if (
+    pendingSelection.value &&
+    !showSettings.value &&
+    !inputText.value &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !e.isComposing &&
+    /^[1-9]$/.test(e.key)
+  ) {
+    const idx = parseInt(e.key, 10) - 1
+    const actions = settings.value.selectionActions || []
+    if (idx >= 0 && idx < actions.length) {
+      e.preventDefault()
+      runSelectionAction(actions[idx])
+      return
+    }
+  }
+
   // Ctrl + Shift + C -> Copy latest reply/translation
   if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault()
     copyLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + V -> Paste latest reply back to previous window
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault()
+    pasteLatestReply()
     return
   }
 
@@ -903,7 +1579,26 @@ async function initBridge() {
     if (state.settings) {
       state.settings.uiZoom = clampZoom(state.settings.uiZoom ?? 100)
       state.settings.scaleWindowWithZoom = state.settings.scaleWindowWithZoom ?? true
+      state.settings.selectionActionMode = state.settings.selectionActionMode || 'tooltip'
+      if (!Array.isArray(state.settings.webShortcuts)) {
+        state.settings.webShortcuts = JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS))
+      }
+      if (!Array.isArray(state.settings.selectionActions) || state.settings.selectionActions.length === 0) {
+        state.settings.selectionActions = JSON.parse(JSON.stringify(DEFAULT_SELECTION_ACTIONS))
+      }
+      if (!Array.isArray(state.settings.disabledLocalTools)) {
+        state.settings.disabledLocalTools = []
+      }
+      if (!Array.isArray(state.settings.customPlugins)) {
+        state.settings.customPlugins = []
+      }
       settings.value = state.settings
+    }
+    if (Array.isArray(state.externalPlugins)) {
+      externalPlugins.value = state.externalPlugins
+    }
+    if (state.pluginsDir) {
+      pluginsDir.value = state.pluginsDir
     }
     if (state.models && state.models.length > 0) {
       models.value = state.models
@@ -1215,6 +1910,15 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <!-- Selection Multi-Action Bar -->
+    <SelectionActionBar
+      v-if="pendingSelection"
+      :text="pendingSelection"
+      :actions="settings.selectionActions"
+      @run="runSelectionAction"
+      @dismiss="pendingSelection = ''; focusInput()"
+    />
+
     <!-- Chat Area -->
     <main ref="chatScrollRef" class="chat-canvas">
       <div v-if="currentMessages.length === 0" class="empty-state">
@@ -1261,7 +1965,9 @@ onUnmounted(() => {
           :preset-name="activePreset.name"
           :preset-icon="activePreset.icon"
           :preset-accent="activeSkin.previewAccent"
+          :can-paste-back="hasPrevWindow"
           @copy="handleCopy"
+          @paste-back="handlePasteBack"
           @preview-image="openImagePreview"
         />
       </div>
@@ -1284,13 +1990,72 @@ onUnmounted(() => {
 
     <!-- Composer -->
     <section class="composer-area">
-      <div v-if="showSlashHint" class="slash-popover" @mousedown.prevent="handleClear">
-        <div class="slash-left">
-          <span class="slash-icon"><Eraser :size="13" /></span>
-          <code>/clear</code>
-          <span class="slash-desc">清空「{{ activePreset.name }}」並重設上下文</span>
+      <!-- Unified Slash Command Palette (/web shortcuts, /local tools, /clear) -->
+      <div v-if="slashPaletteItems.length > 0" ref="slashPaletteRef" class="slash-palette">
+        <button
+          v-for="(item, idx) in slashPaletteItems"
+          :key="item.id"
+          type="button"
+          class="slash-row"
+          :class="{ active: idx === slashActiveIdx }"
+          @mousemove="handleSlashMouseMove(idx, $event)"
+          @mousedown.prevent="executeSlashPaletteItem(item)"
+        >
+          <div class="slash-left">
+            <span class="slash-icon" :class="item.kind">
+              <Globe v-if="item.kind === 'web'" :size="13" />
+              <Puzzle v-else-if="item.kind === 'plugin'" :size="13" />
+              <Wrench v-else-if="item.kind === 'tool'" :size="13" />
+              <Eraser v-else :size="13" />
+            </span>
+            <code class="slash-cmd">/{{ item.cmd }}</code>
+            <span v-if="item.title" class="slash-title">{{ item.title }}</span>
+            <span class="slash-desc">{{ item.subtitle }}</span>
+          </div>
+          <span class="kbd">{{ idx === slashActiveIdx ? '↵' : 'Tab' }}</span>
+        </button>
+      </div>
+
+      <!-- Instant Auto-Detected Local Tool / Web Pattern Strip -->
+      <div v-else-if="instantSuggestions.length > 0" class="instant-strip">
+        <div v-for="s in instantSuggestions" :key="s.id" class="instant-card">
+          <div class="instant-left">
+            <span class="instant-badge" :class="s.kind">{{ s.badge }}</span>
+            <span v-if="s.swatch" class="instant-swatch" :style="{ background: s.swatch }" />
+            <div class="instant-text">
+              <span class="instant-title">{{ s.title }}</span>
+              <span class="instant-sub">{{ s.preview }}</span>
+            </div>
+          </div>
+          <div class="instant-actions">
+            <button
+              v-if="s.url"
+              type="button"
+              class="inst-btn primary"
+              @click="handleInstantOpen(s)"
+            >
+              <ExternalLink :size="11" />
+              <span>開啟</span>
+            </button>
+            <button
+              v-if="s.copyValue"
+              type="button"
+              class="inst-btn primary"
+              @click="handleInstantCopy(s)"
+            >
+              <Copy :size="11" />
+              <span>複製</span>
+            </button>
+            <button
+              v-if="s.toolResult"
+              type="button"
+              class="inst-btn"
+              @click="handleInstantExpand(s)"
+            >
+              <span>展開</span>
+            </button>
+          </div>
         </div>
-        <span class="kbd">↵</span>
       </div>
 
       <!-- Pending Image Thumbnails -->
@@ -1325,7 +2090,11 @@ onUnmounted(() => {
           ref="textareaRef"
           v-model="inputText"
           rows="1"
-          :placeholder="`在「${activePreset.name}」快速提問，或 Ctrl+V 貼上截圖…`"
+          :placeholder="
+            pendingSelection
+              ? '按 1–7 執行上方動作，或直接輸入自訂指令 + Enter…'
+              : `在「${activePreset.name}」提問，輸入 / 開啟快捷網址與擴充工具，或貼上截圖 / JWT / JSON…`
+          "
           @input="resizeTextarea"
           @keydown="handleComposerKeydown"
           @paste="handlePaste"
@@ -1399,12 +2168,15 @@ onUnmounted(() => {
       v-if="showSettings"
       :settings="settings"
       :models="models"
+      :external-plugins="externalPlugins"
+      :plugins-dir="pluginsDir"
       :hotkey-error="hotkeyError"
       :translate-hotkey-error="translateHotkeyError"
       @close="handleCloseSettings"
       @save="handleSaveSettings"
       @preview-theme="handlePreviewTheme"
       @preview-zoom="handlePreviewZoom"
+      @reload-plugins="handleReloadPlugins"
     />
   </div>
 </template>
@@ -2132,26 +2904,52 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.slash-popover {
+.slash-palette {
   position: absolute;
   bottom: calc(100% + 2px);
   left: 14px;
   right: 14px;
+  max-height: 270px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  z-index: 25;
+}
+
+.slash-row {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 11px;
-  border-radius: 9px;
-  background: var(--bg-popover);
-  box-shadow: var(--shadow-popover);
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.slash-row:hover,
+.slash-row.active {
+  background: var(--bg-active);
 }
 
 .slash-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .slash-icon {
@@ -2163,16 +2961,152 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
-.slash-left code {
+.slash-icon.tool {
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--success);
+}
+
+.slash-icon.plugin {
+  background: rgba(167, 139, 250, 0.16);
+  color: #a78bfa;
+}
+
+.slash-cmd {
   font-family: var(--font-mono);
   font-weight: 600;
+  color: var(--skin-accent);
+  flex-shrink: 0;
+}
+
+.slash-title {
+  font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .slash-desc {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.instant-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--specular);
+}
+
+.instant-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.instant-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.15);
+  color: var(--success);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.instant-badge.web {
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+}
+
+.instant-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.instant-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.instant-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.inst-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
   color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.inst-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.inst-btn.primary {
+  background: var(--skin-accent-soft);
+  border-color: transparent;
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.inst-btn.primary:hover {
+  border-color: var(--skin-accent);
 }
 
 .attach-strip {

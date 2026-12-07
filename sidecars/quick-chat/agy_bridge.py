@@ -215,6 +215,7 @@ class AgyBridge:
         self._api_cancel: dict[str, threading.Event] = {}
         self._api_busy: set[str] = set()
         self._dispatching: set[str] = set()
+        self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._lock = threading.Lock()
         self._stop_reaper = threading.Event()
         threading.Thread(target=self._reaper_loop, daemon=True, name="QuickChatReaper").start()
@@ -377,18 +378,33 @@ class AgyBridge:
 
                     if status == "SUCCESS":
                         usage = res.get("usage") or {}
+                        resp_text = res.get("response", "")
+                        cb = self._inline_callbacks.pop(msg_id or "", None)
+                        if cb is not None:
+                            try:
+                                cb(resp_text, None)
+                            except Exception:
+                                pass
+                            continue
                         self._emit(
                             {
                                 "type": "done",
                                 "presetId": session.preset_id,
                                 "messageId": msg_id,
-                                "text": res.get("response", ""),
+                                "text": resp_text,
                                 "durationSeconds": elapsed,
                                 "totalTokens": usage.get("total_tokens"),
                             }
                         )
                     else:
                         err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
+                        cb = self._inline_callbacks.pop(msg_id or "", None)
+                        if cb is not None:
+                            try:
+                                cb("", err_msg)
+                            except Exception:
+                                pass
+                            continue
                         self._emit(
                             {
                                 "type": "error",
@@ -405,14 +421,22 @@ class AgyBridge:
                 session.busy = False
                 session.current_message_id = None
                 err_tail = "\n".join(session.stderr_lines[-5:]).strip()
-                self._emit(
-                    {
-                        "type": "error",
-                        "presetId": session.preset_id,
-                        "messageId": msg_id,
-                        "error": err_tail or "背景 agy 程序意外中斷，請再試一次。",
-                    }
-                )
+                err_final = err_tail or "背景 agy 程序意外中斷，請再試一次。"
+                cb = self._inline_callbacks.pop(msg_id, None)
+                if cb is not None:
+                    try:
+                        cb("", err_final)
+                    except Exception:
+                        pass
+                else:
+                    self._emit(
+                        {
+                            "type": "error",
+                            "presetId": session.preset_id,
+                            "messageId": msg_id,
+                            "error": err_final,
+                        }
+                    )
             else:
                 with self._lock:
                     is_current = self._sessions.get(session.preset_id) is session
@@ -694,6 +718,123 @@ class AgyBridge:
                     self._dispatching.discard(preset_id)
 
         threading.Thread(target=_dispatch, daemon=True, name=f"AgySend-{preset_id}").start()
+
+    def run_inline_oneshot(
+        self,
+        prompt_text: str,
+        system_prompt: str,
+        model: str,
+        gemini_api_key: str,
+        cancel_event: threading.Event,
+        on_complete: Callable[[str, str | None], None],
+    ) -> None:
+        """Execute a silent background AI turn for in-place text replacement without
+        touching the user's visible Quick Chat conversation history."""
+        inline_pid = "__inline__"
+
+        if gemini_api_key and gemini_api_key.strip():
+            def _run_api() -> None:
+                url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    "gemini-2.5-flash:generateContent"
+                )
+                body: dict[str, Any] = {
+                    "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+                    "generationConfig": {"temperature": 0.4},
+                }
+                if system_prompt.strip():
+                    body["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": gemini_api_key.strip(),
+                    },
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        if cancel_event.is_set():
+                            return
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                        cands = data.get("candidates") or []
+                        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                        text_out = "".join(str(p.get("text") or "") for p in parts).strip()
+                        if not cancel_event.is_set():
+                            on_complete(text_out, None if text_out else "模型未回傳文字")
+                except Exception as exc:
+                    if not cancel_event.is_set():
+                        on_complete("", f"API 連線失敗：{exc}")
+
+            threading.Thread(target=_run_api, daemon=True, name="InlineGeminiApi").start()
+            return
+
+        msg_id = f"inline-{int(time.time() * 1000)}"
+
+        def _cb(resp_text: str, err: str | None) -> None:
+            if not cancel_event.is_set():
+                on_complete(resp_text, err)
+
+        self._inline_callbacks[msg_id] = _cb
+
+        def _dispatch_inline() -> None:
+            try:
+                with self._lock:
+                    session = self._sessions.get(inline_pid)
+                    need_new = (
+                        session is None
+                        or session.proc.poll() is not None
+                        or session.model != model
+                        or session.busy
+                    )
+                    if need_new:
+                        if session is not None:
+                            self._terminate_session(session, auto_clean=self._auto_clean)
+                        session = self._start_session(inline_pid, model)
+                        self._sessions[inline_pid] = session
+
+                if cancel_event.is_set():
+                    self._inline_callbacks.pop(msg_id, None)
+                    return
+
+                with session.lock:
+                    if not session.first_turn_sent:
+                        payload_text = (
+                            self._build_initial_instructions(system_prompt)
+                            + f"\n\n[Inline Replacement Task]\n{prompt_text}"
+                        )
+                        session.first_turn_sent = True
+                    else:
+                        payload_text = (
+                            "[New Independent Inline Replacement Task - ignore previous turns]\n"
+                            f"{prompt_text}"
+                        )
+                    session.busy = True
+                    session.current_message_id = msg_id
+                    session.turn_start_time = time.perf_counter()
+                    session.last_activity = time.monotonic()
+
+                    if not session.proc.stdin:
+                        session.busy = False
+                        raise RuntimeError("無法寫入 agy 串流管道。")
+
+                    envelope = {"event": "user", "message": {"content": payload_text}}
+                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+                    session.proc.stdin.flush()
+            except Exception as exc:
+                self._inline_callbacks.pop(msg_id, None)
+                if not cancel_event.is_set():
+                    on_complete("", str(exc))
+
+        threading.Thread(target=_dispatch_inline, daemon=True, name="InlineAgySend").start()
+
+    def cancel_inline(self) -> None:
+        self._inline_callbacks.clear()
+        with self._lock:
+            session = self._sessions.pop("__inline__", None)
+        if session:
+            self._terminate_session(session, auto_clean=self._auto_clean)
 
     def _terminate_session(self, session: PresetSession, auto_clean: bool) -> None:
         session.busy = False

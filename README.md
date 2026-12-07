@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>極簡現代化的 Windows 全域熱鍵懸浮 AI 聊天與翻譯小工具</strong><br/>
-  零本機 Port ・ 不佔用 Antigravity 側邊欄 Conversations ・ 12 套暗／亮風格 ・ 微軟神經網路語音朗讀
+  零本機 Port ・ 不佔用 Antigravity 側邊欄 Conversations ・ 12 套暗 / 亮風格 ・ 微軟神經網路語音朗讀
 </p>
 
 <p align="center">
@@ -31,20 +31,20 @@ https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
 </p>
 </details>
 
-> 按下 **`Alt + Space`** 隨時喚出懸浮小窗，輸入問題或反白文字按 **`Alt + Shift + T`** 一鍵翻譯，用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
+> 按下 **`Alt + Space`** 隨時喚出懸浮小窗，輸入問題或在文字框按 **`Alt + E`** 喚出浮動動作列一鍵翻譯 / 潤飾並原地替換，用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
 
 ---
 
 ## 核心特色 Highlights
 
-- **全域熱鍵秒開秒收**：預設 `Alt + Space` 喚出／隱藏、`Alt + Shift + T` 在任何軟體反白文字一鍵翻譯（支援**自訂鍵盤錄製熱鍵**）。
-- **零本機 Port、免另開後端**：Vue 3 前端打包成單檔 HTML 直接嵌入 Windows 原生 Edge WebView2（`pywebview`），無 FastAPI／無 TCP Port，待機 CPU 近乎 0%。
+- **全域熱鍵秒開秒收**：預設 `Alt + Space` 喚出 / 隱藏、`Alt + E` 在任何軟體反白或對焦文字框喚出浮動動作列（支援**自訂鍵盤錄製熱鍵**）。
+- **零本機 Port、免另開後端**：Vue 3 前端打包成單檔 HTML 直接嵌入 Windows 原生 Edge WebView2（`pywebview`），無 FastAPI / 無 TCP Port，待機 CPU 近乎 0%。
 - **沿用 Antigravity 帳號額度 ＋ 即時額度監控**：透過官方 `agy` CLI 常駐串流（`stream-json`）並內建背景預熱快取，頂部直接顯示 **5 小時額度**與**每週額度**剩餘比例（也支援選填 Gemini API Key 啟用 0.5 秒極速純聊模式）。
 - **翻譯專屬互動卡片 ＋ 微軟自然語音（TTS）**：
-  - 查**單字／片語**時每個譯詞獨立成列，各自具備 **🔊 自然人聲朗讀**、**`0.75x` 慢速發音**與 **📋 獨立複製**，支援單字查詢自動發音。
+  - 查**單字 / 片語**時每個譯詞獨立成列，各自具備 **🔊 自然人聲朗讀**、**`0.75x` 慢速發音**與 **📋 獨立複製**，支援單字查詢自動發音。
   - 翻**整段句子**時譯文與「補充說明」分離，一鍵複製純淨整段譯文不混入多餘雜訊。
 - **多主題角色切換（Presets）**：內建 **翻譯**、**閒聊**、**程式快問**，`Ctrl + 1~9` 秒切，並可在設定自由新增、編輯各自專屬的 System Prompt、向量圖示與模型。
-- **12 套精選暗色／亮色風格（點擊即時預覽）**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘，同步聯動 Windows 11 原生圓角與邊框色。
+- **12 套精選暗色 / 亮色風格（點擊即時預覽）**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘，同步聯動 Windows 11 原生圓角與邊框色。
 - **支援 `Ctrl + V` 貼上截圖提問**：直接貼上報錯截圖或英文圖片辨識翻譯，清空時自動刪除暫存圖檔。
 - **自動收合與資源回收**：取消置頂時點視窗外自動隱藏（Hide on Blur）；背景閒置超過設定時間自動回收 `agy` 程序並清理暫存對話。
 
@@ -60,7 +60,7 @@ https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
 | :---: | :---: |
 | <img src="docs/screenshot-cyberpunk-code.png" alt="Cyberpunk Code Q&A" width="420" /> | <img src="docs/screenshot-quota.png" alt="Model Quota Popover" width="420" /> |
 
-| 12 套暗／亮風格即時預覽（午夜藍調） | 自訂熱鍵錄製與偏好設定（奶霜燕麥） |
+| 12 套暗 / 亮風格即時預覽（午夜藍調） | 自訂熱鍵錄製與偏好設定（奶霜燕麥） |
 | :---: | :---: |
 | <img src="docs/screenshot-themes.png" alt="12 Light and Dark Themes" width="420" /> | <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
 
@@ -95,10 +95,10 @@ cd antigravity-quick-chat
 
 | 快捷鍵 | 功能說明 |
 | :--- | :--- |
-| `Alt + Space` | 全域喚出／隱藏 Quick Chat（可在設定點擊錄製自訂） |
-| `Alt + Shift + T` | 在任何軟體反白文字後一鍵翻譯（可在設定點擊錄製自訂或停用） |
-| `Ctrl + 1` ~ `9` | 快速切換主題分頁（翻譯／閒聊／程式快問／自訂主題） |
-| `Ctrl + Shift + C` | 複製最新一則主要譯文／回覆（可設定複製後自動隱藏） |
+| `Alt + Space` | 全域喚出 / 隱藏 Quick Chat（可在設定點擊錄製自訂） |
+| `Alt + E` | 在任何軟體反白文字（或未框選直接讀游標到最前面）喚出浮動動作列（可在設定點擊錄製自訂或停用） |
+| `Ctrl + 1` ~ `9` | 快速切換主題分頁（翻譯 / 閒聊 / 程式快問 / 自訂主題） |
+| `Ctrl + Shift + C` | 複製最新一則主要譯文 / 回覆（可設定複製後自動隱藏） |
 | `Ctrl + Shift + R` | 朗讀（或停止朗讀）最新一則譯文 |
 | `Ctrl + L` 或 `/clear` | 清空目前主題對話、重設上下文並自動刪除暫存紀錄 |
 | `↑` / `↓` | 空白輸入框時叫回歷史提問 |

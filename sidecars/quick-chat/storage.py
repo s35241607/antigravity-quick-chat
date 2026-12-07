@@ -50,9 +50,105 @@ MIN_UI_ZOOM = 70
 MAX_UI_ZOOM = 150
 DEFAULT_UI_ZOOM = 100
 
+DEFAULT_WEB_SHORTCUTS: list[dict[str, Any]] = [
+    {
+        "id": "ws-google",
+        "keyword": "g",
+        "name": "Google 搜尋",
+        "urlTemplate": "https://www.google.com/search?q={q}",
+        "homeUrl": "https://www.google.com",
+        "autoPattern": "",
+    },
+]
+
+DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
+    {
+        "id": "act-zh2en",
+        "name": "中翻英",
+        "description": "翻成自然道地的英文（支援發音與獨立複製）",
+        "icon": "languages",
+        "presetId": "translate",
+        "outputMode": "replace",
+        "prompt": (
+            "請將以下內容翻譯成自然道地的英文。"
+            "若是單字或短片語，請使用 [ITEM lang=en-US]...[/ITEM] — 說明；"
+            "若是完整句子或段落，請使用 [MAIN lang=en-US]...[/MAIN] 輸出主要譯文，可選附 [ALT lang=en-US]...[/ALT]。"
+        ),
+    },
+    {
+        "id": "act-en2zh",
+        "name": "英翻中",
+        "description": "翻成自然流暢的繁體中文（台灣用語）",
+        "icon": "languages",
+        "presetId": "translate",
+        "outputMode": "replace",
+        "prompt": (
+            "請將以下內容翻譯成自然流暢的繁體中文（台灣用語）。"
+            "若是單字或短片語，請使用 [ITEM lang=zh-TW]...[/ITEM] — 說明；"
+            "若是完整句子或段落，請使用 [MAIN lang=zh-TW]...[/MAIN] 輸出主要譯文，不要加上多餘前言。"
+        ),
+    },
+    {
+        "id": "act-polish-zh",
+        "name": "中文潤飾",
+        "description": "修飾成更流暢、專業且有禮貌的職場中文",
+        "icon": "feather",
+        "presetId": "casual",
+        "outputMode": "replace",
+        "prompt": (
+            "請幫我潤飾以下繁體中文內容，使其更通順、專業且適合公司日常溝通（如 Slack / Teams / Email），"
+            "保留原本意思。請直接給出潤飾後的版本，不要加多餘前言或說明。"
+        ),
+    },
+    {
+        "id": "act-polish-en",
+        "name": "商務英文潤飾",
+        "description": "改寫為自然專業的英文訊息或郵件",
+        "icon": "pen-line",
+        "presetId": "translate",
+        "outputMode": "replace",
+        "prompt": (
+            "請將以下英文內容潤飾成自然、道地且專業的職場英文（適合 Slack / Email / PR Review），"
+            "修正文法與用字。請用 [MAIN lang=en-US]...[/MAIN] 輸出潤飾後版本。"
+        ),
+    },
+    {
+        "id": "act-summarize",
+        "name": "整理重點",
+        "description": "濃縮成清晰的繁體中文條列重點與待辦",
+        "icon": "file-text",
+        "presetId": "casual",
+        "outputMode": "chat",
+        "prompt": (
+            "請用繁體中文將以下內容精簡整理成清晰的條列重點；若內含行動項目或決議，請另外標出「待辦事項」。"
+        ),
+    },
+    {
+        "id": "act-explain-code",
+        "name": "解釋 / 除錯",
+        "description": "解析程式碼、SQL 或報錯訊息並給出解法",
+        "icon": "terminal",
+        "presetId": "code",
+        "outputMode": "chat",
+        "prompt": (
+            "請用繁體中文簡潔解釋以下程式碼、指令或錯誤訊息的意義與原因；若是錯誤或問題，請直接提供具體修正建議與範例。"
+        ),
+    },
+    {
+        "id": "act-auto-translate",
+        "name": "智慧雙向翻譯",
+        "description": "自動判斷語言並執行雙向翻譯",
+        "icon": "sparkles",
+        "presetId": "translate",
+        "outputMode": "replace",
+        "prompt": "",
+    },
+]
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey": "Alt+Space",
-    "translateHotkey": "Alt+Shift+T",
+    "translateHotkey": "Alt+E",
+    "selectionActionMode": "tooltip",
     "theme": "midnight",
     "uiZoom": DEFAULT_UI_ZOOM,
     "scaleWindowWithZoom": True,
@@ -67,6 +163,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "prewarmEnabled": True,
     "geminiApiKey": "",
     "activePresetId": "translate",
+    "webShortcuts": DEFAULT_WEB_SHORTCUTS,
+    "selectionActions": DEFAULT_SELECTION_ACTIONS,
+    "disabledLocalTools": [],
+    "customPlugins": [],
     "presets": [
         {
             "id": "translate",
@@ -135,6 +235,12 @@ def get_scratch_dir() -> Path:
     return scratch
 
 
+def get_plugins_dir() -> Path:
+    plugins = get_data_dir() / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    return plugins
+
+
 def settings_path() -> Path:
     return get_data_dir() / "settings.json"
 
@@ -166,6 +272,99 @@ def clamp_ui_zoom(value: Any) -> int:
     return max(MIN_UI_ZOOM, min(MAX_UI_ZOOM, int(round(num))))
 
 
+def _sanitize_web_shortcuts(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return copy.deepcopy(DEFAULT_WEB_SHORTCUTS)
+    cleaned: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        kw = str(item.get("keyword", "")).strip().lstrip("/").lower()
+        tpl = str(item.get("urlTemplate", "")).strip()
+        if not kw or not tpl:
+            continue
+        cleaned.append(
+            {
+                "id": str(item.get("id") or f"ws-{idx}-{kw}"),
+                "keyword": kw,
+                "name": str(item.get("name") or kw).strip(),
+                "urlTemplate": tpl,
+                "homeUrl": str(item.get("homeUrl") or "").strip(),
+                "autoPattern": str(item.get("autoPattern") or "").strip(),
+            }
+        )
+    return cleaned
+
+
+def _sanitize_selection_actions(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
+    chat_default_ids = {"act-summarize", "act-explain-code"}
+    cleaned: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "")).replace("／", " / ").strip()
+        if not name:
+            continue
+        aid = str(item.get("id") or f"act-{idx}")
+        out_mode = str(item.get("outputMode") or "").strip().lower()
+        if out_mode not in ("replace", "chat"):
+            out_mode = "chat" if aid in chat_default_ids else "replace"
+        cleaned.append(
+            {
+                "id": aid,
+                "name": name,
+                "description": str(item.get("description") or "").replace("／", " / ").strip(),
+                "icon": str(item.get("icon") or "sparkles").strip(),
+                "presetId": str(item.get("presetId") or "translate").strip(),
+                "outputMode": out_mode,
+                "prompt": str(item.get("prompt") or ""),
+            }
+        )
+    return cleaned or copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
+
+
+def _sanitize_disabled_tools(items: Any) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    seen: list[str] = []
+    for item in items:
+        s = str(item).strip().lstrip("/").lower()
+        if s and s not in seen:
+            seen.append(s)
+    return seen
+
+
+def _sanitize_custom_plugins(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        cmd = str(item.get("cmd", "")).strip().lstrip("/").lower()
+        if not cmd:
+            continue
+        kind = str(item.get("kind", "prompt")).strip().lower()
+        if kind not in ("prompt", "snippet"):
+            kind = "prompt"
+        cleaned.append(
+            {
+                "id": str(item.get("id") or f"plug-{idx}-{cmd}"),
+                "cmd": cmd,
+                "name": str(item.get("name") or cmd).replace("／", " / ").strip(),
+                "description": str(item.get("description") or "").replace("／", " / ").strip(),
+                "kind": kind,
+                "enabled": bool(item.get("enabled", True)),
+                "presetId": str(item.get("presetId") or "casual").strip(),
+                "template": str(item.get("template") or ""),
+                "autoCopy": bool(item.get("autoCopy", True)),
+            }
+        )
+    return cleaned
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     data = copy.deepcopy(DEFAULT_SETTINGS)
@@ -182,6 +381,24 @@ def load_settings() -> dict[str, Any]:
                     data["theme"] = "midnight"
                 data["uiZoom"] = clamp_ui_zoom(data.get("uiZoom", DEFAULT_UI_ZOOM))
                 data["scaleWindowWithZoom"] = bool(data.get("scaleWindowWithZoom", True))
+                if data.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):
+                    data["selectionActionMode"] = "tooltip"
+                if "webShortcuts" in loaded:
+                    data["webShortcuts"] = _sanitize_web_shortcuts(loaded.get("webShortcuts"))
+                else:
+                    data["webShortcuts"] = copy.deepcopy(DEFAULT_WEB_SHORTCUTS)
+                if "selectionActions" in loaded:
+                    data["selectionActions"] = _sanitize_selection_actions(
+                        loaded.get("selectionActions")
+                    )
+                else:
+                    data["selectionActions"] = copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
+                data["disabledLocalTools"] = _sanitize_disabled_tools(
+                    loaded.get("disabledLocalTools")
+                )
+                data["customPlugins"] = _sanitize_custom_plugins(
+                    loaded.get("customPlugins")
+                )
                 if not data.get("presets"):
                     data["presets"] = copy.deepcopy(DEFAULT_SETTINGS["presets"])
                 else:
@@ -198,6 +415,20 @@ def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
         settings["theme"] = "midnight"
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
+    if settings.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):
+        settings["selectionActionMode"] = "tooltip"
+    if "webShortcuts" in settings:
+        settings["webShortcuts"] = _sanitize_web_shortcuts(settings.get("webShortcuts"))
+    if "selectionActions" in settings:
+        settings["selectionActions"] = _sanitize_selection_actions(
+            settings.get("selectionActions")
+        )
+    settings["disabledLocalTools"] = _sanitize_disabled_tools(
+        settings.get("disabledLocalTools")
+    )
+    settings["customPlugins"] = _sanitize_custom_plugins(
+        settings.get("customPlugins")
+    )
     path = settings_path()
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")

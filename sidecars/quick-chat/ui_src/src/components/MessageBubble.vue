@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Copy, Check, AlertCircle, Volume2, Square, Loader2 } from 'lucide-vue-next'
+import { Copy, Check, AlertCircle, Volume2, Square, Loader2, ClipboardPaste } from 'lucide-vue-next'
 import PresetIcon from './PresetIcon.vue'
+import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
 import { renderMarkdown } from '../utils/markdown'
 import { parseTranslation, stripStreamingTags } from '../utils/translationParser'
@@ -13,10 +14,12 @@ const props = defineProps<{
   presetName: string
   presetIcon: string
   presetAccent: string
+  canPasteBack?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'copy', text: string): void
+  (e: 'paste-back', text: string): void
   (e: 'preview-image', src: string): void
 }>()
 
@@ -106,6 +109,7 @@ function handleMarkdownClick(event: MouseEvent) {
   <div class="msg-block" :class="message.role">
     <template v-if="message.role === 'user'">
       <div class="user-pill">
+        <div v-if="message.actionLabel" class="user-action-tag">{{ message.actionLabel }}</div>
         <div v-if="message.images && message.images.length" class="user-images">
           <img
             v-for="img in message.images"
@@ -119,6 +123,10 @@ function handleMarkdownClick(event: MouseEvent) {
         </div>
         <div v-if="message.content" class="user-text">{{ message.content }}</div>
       </div>
+    </template>
+
+    <template v-else-if="message.toolResult">
+      <ToolResultCard :result="message.toolResult" @copy="(t) => emit('copy', t)" />
     </template>
 
     <template v-else>
@@ -175,6 +183,17 @@ function handleMarkdownClick(event: MouseEvent) {
             </button>
 
             <button
+              v-if="!parsed && canPasteBack"
+              type="button"
+              class="mini-action"
+              title="複製並貼回原本視窗 (Ctrl + Shift + V)"
+              @click="emit('paste-back', message.content)"
+            >
+              <ClipboardPaste :size="12" />
+              <span>貼回</span>
+            </button>
+
+            <button
               v-if="!parsed"
               type="button"
               class="mini-action"
@@ -226,16 +245,29 @@ function handleMarkdownClick(event: MouseEvent) {
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  class="pill-btn primary-copy"
-                  :class="{ copied: copiedKey === 'main' }"
-                  @click="triggerCopy('main', parsed.main.text)"
-                >
-                  <Check v-if="copiedKey === 'main'" :size="12" />
-                  <Copy v-else :size="12" />
-                  <span>{{ copiedKey === 'main' ? '已複製整段' : '複製整段' }}</span>
-                </button>
+                <div class="toolbar-right">
+                  <button
+                    v-if="canPasteBack"
+                    type="button"
+                    class="pill-btn"
+                    title="複製並貼回原本視窗 (Ctrl + Shift + V)"
+                    @click="emit('paste-back', parsed.main.text)"
+                  >
+                    <ClipboardPaste :size="12" />
+                    <span>貼回原視窗</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="pill-btn primary-copy"
+                    :class="{ copied: copiedKey === 'main' }"
+                    @click="triggerCopy('main', parsed.main.text)"
+                  >
+                    <Check v-if="copiedKey === 'main'" :size="12" />
+                    <Copy v-else :size="12" />
+                    <span>{{ copiedKey === 'main' ? '已複製整段' : '複製整段' }}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -373,6 +405,18 @@ function handleMarkdownClick(event: MouseEvent) {
   box-shadow: var(--specular);
   border-radius: 12px 12px 4px 12px;
   padding: 8px 13px;
+}
+
+.user-action-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  margin-bottom: 4px;
+  border-radius: 999px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .user-text {
@@ -534,7 +578,8 @@ function handleMarkdownClick(event: MouseEvent) {
   border-top: 1px solid var(--border-subtle);
 }
 
-.toolbar-left {
+.toolbar-left,
+.toolbar-right {
   display: inline-flex;
   align-items: center;
   gap: 5px;

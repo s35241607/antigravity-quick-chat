@@ -38,6 +38,7 @@ MOD_NOREPEAT = 0x4000
 
 SW_RESTORE = 9
 SW_SHOW = 5
+HWND_TOP = 0
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 SWP_NOMOVE = 0x0002
@@ -46,6 +47,7 @@ SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 MONITOR_DEFAULTTONEAREST = 2
+ASFW_ANY = 0xFFFFFFFF
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
@@ -59,6 +61,11 @@ VK_LSHIFT = 0xA0
 VK_RMENU = 0xA5
 VK_RSHIFT = 0xA1
 VK_RCONTROL = 0xA3
+VK_LWIN = 0x5B
+VK_RWIN = 0x5C
+VK_HOME = 0x24
+VK_RIGHT = 0x27
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 
 ERROR_ALREADY_EXISTS = 183
@@ -97,14 +104,66 @@ class MONITORINFO(ctypes.Structure):
     ]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
 user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
 user32.GetLastInputInfo.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ClientToScreen.restype = wintypes.BOOL
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [
+    wintypes.HWND,
+    ctypes.c_ssize_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.UINT,
+]
+user32.SetWindowPos.restype = wintypes.BOOL
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.SetFocus.argtypes = [wintypes.HWND]
+user32.SetFocus.restype = wintypes.HWND
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.AttachThreadInput.restype = wintypes.BOOL
+if hasattr(user32, "AllowSetForegroundWindow"):
+    user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+    user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+if hasattr(user32, "SwitchToThisWindow"):
+    user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+    user32.SwitchToThisWindow.restype = None
 if hasattr(user32, "GetDpiForWindow"):
     user32.GetDpiForWindow.argtypes = [wintypes.HWND]
     user32.GetDpiForWindow.restype = wintypes.UINT
@@ -349,32 +408,107 @@ def set_clipboard_text(text: str) -> bool:
         user32.CloseClipboard()
 
 
-def capture_selected_text(restore_previous: bool = True) -> str:
-    """Release modifier keys, send Ctrl+C to active window, and capture selected text."""
-    prev_text = get_clipboard_text()
-    seq_before = int(user32.GetClipboardSequenceNumber())
-
-    # Small pause & ensure Alt/Shift are released so active app sees a clean Ctrl+C
-    time.sleep(0.05)
-    for vk in (VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT):
+def _release_modifiers() -> None:
+    for vk in (
+        VK_LMENU,
+        VK_RMENU,
+        VK_MENU,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_SHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_CONTROL,
+        VK_LWIN,
+        VK_RWIN,
+    ):
         user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.03)
 
+
+def _send_ctrl_c_and_read(timeout_s: float = 0.22) -> str:
+    seq_before = int(user32.GetClipboardSequenceNumber())
     user32.keybd_event(VK_CONTROL, 0, 0, 0)
     user32.keybd_event(ord("C"), 0, 0, 0)
     time.sleep(0.02)
     user32.keybd_event(ord("C"), 0, KEYEVENTF_KEYUP, 0)
     user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
 
-    captured = ""
-    deadline = time.monotonic() + 0.35
+    deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        time.sleep(0.03)
+        time.sleep(0.025)
         if int(user32.GetClipboardSequenceNumber()) != seq_before:
             text = get_clipboard_text()
             if text and text.strip():
-                captured = text.strip()
-            break
+                return text.strip()
+            return ""
+    return ""
+
+
+def _send_select_to_start(include_ctrl: bool = True) -> None:
+    """Select from the current caret to the beginning of the text box (Ctrl+Shift+Home)
+    or beginning of the current line (Shift+Home). Uses KEYEVENTF_EXTENDEDKEY so VK_HOME
+    works reliably even when NumLock is enabled."""
+    scan_home = int(user32.MapVirtualKeyW(VK_HOME, 0))
+    if include_ctrl:
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    user32.keybd_event(VK_SHIFT, 0, 0, 0)
+    time.sleep(0.015)
+    user32.keybd_event(VK_HOME, scan_home, KEYEVENTF_EXTENDEDKEY, 0)
+    time.sleep(0.02)
+    user32.keybd_event(VK_HOME, scan_home, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+    time.sleep(0.015)
+    user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0)
+    if include_ctrl:
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+
+
+def collapse_selection_to_end(hwnd: int) -> None:
+    """Restore focus to hwnd and tap Right Arrow to collapse an auto-selection back to the caret."""
+    if not hwnd or not activate_window(hwnd):
+        return
+    try:
+        time.sleep(0.05)
+        _release_modifiers()
+        scan_right = int(user32.MapVirtualKeyW(VK_RIGHT, 0))
+        user32.keybd_event(VK_RIGHT, scan_right, KEYEVENTF_EXTENDEDKEY, 0)
+        time.sleep(0.015)
+        user32.keybd_event(VK_RIGHT, scan_right, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+    except Exception:
+        pass
+
+
+def capture_selected_text(
+    restore_previous: bool = True,
+    fallback_to_start: bool = False,
+) -> tuple[str, bool] | str:
+    """Release modifier keys, send Ctrl+C to active window, and capture selected text.
+    When fallback_to_start=True and nothing is highlighted, automatically selects from
+    the current caret to the beginning of the text box (Ctrl+Shift+Home, then Shift+Home)
+    and returns (captured_text, auto_selected)."""
+    prev_text = get_clipboard_text()
+
+    # Small pause & ensure modifiers from hotkey (e.g. Alt+E / Alt+Q) are released
+    time.sleep(0.05)
+    _release_modifiers()
+    time.sleep(0.03)
+
+    captured = _send_ctrl_c_and_read(timeout_s=0.16 if fallback_to_start else 0.35)
+    auto_selected = False
+
+    if not captured and fallback_to_start:
+        # 1. Select from caret to the very start of the input box (Ctrl+Shift+Home)
+        _send_select_to_start(include_ctrl=True)
+        time.sleep(0.04)
+        captured = _send_ctrl_c_and_read(timeout_s=0.20)
+        if captured:
+            auto_selected = True
+        else:
+            # 2. Fallback for single-line controls that only handle Shift+Home
+            _send_select_to_start(include_ctrl=False)
+            time.sleep(0.04)
+            captured = _send_ctrl_c_and_read(timeout_s=0.18)
+            if captured:
+                auto_selected = True
 
     if restore_previous and prev_text is not None and captured:
         def _restore() -> None:
@@ -383,7 +517,63 @@ def capture_selected_text(restore_previous: bool = True) -> str:
 
         threading.Thread(target=_restore, daemon=True).start()
 
+    if fallback_to_start:
+        return captured, auto_selected
     return captured
+
+
+def activate_window(hwnd: int) -> bool:
+    """Bring an existing external window to foreground without modifying its TopMost flag."""
+    if not hwnd or not user32.IsWindow(wintypes.HWND(hwnd)):
+        return False
+    try:
+        if user32.IsIconic(wintypes.HWND(hwnd)):
+            user32.ShowWindow(wintypes.HWND(hwnd), SW_RESTORE)
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        cur_tid = kernel32.GetCurrentThreadId()
+        win_tid = user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
+
+        attached_fg = False
+        attached_win = False
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if win_tid and win_tid != cur_tid:
+            attached_win = bool(user32.AttachThreadInput(cur_tid, win_tid, True))
+
+        user32.BringWindowToTop(wintypes.HWND(hwnd))
+        ok = bool(user32.SetForegroundWindow(wintypes.HWND(hwnd)))
+
+        if attached_win:
+            user32.AttachThreadInput(cur_tid, win_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+        return ok
+    except Exception:
+        return False
+
+
+def paste_text_to_window(hwnd: int, text: str) -> bool:
+    """Copy text to clipboard, activate the target window, and send Ctrl+V."""
+    if not text:
+        return False
+    if not set_clipboard_text(text):
+        copy_to_clipboard(text)
+    if not hwnd or not activate_window(hwnd):
+        return False
+    try:
+        time.sleep(0.11)
+        for vk in (VK_LMENU, VK_RMENU, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_LCONTROL, VK_RCONTROL):
+            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(ord("V"), 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(ord("V"), 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception:
+        return False
 
 
 def find_window_by_title(title: str) -> int:
@@ -444,12 +634,18 @@ def force_foreground(title: str, always_on_top: bool = True, hwnd: int = 0) -> N
         return
     try:
         if get_foreground_info()[0] == hwnd:
-            # Already active (WinForms Show+Activate succeeded): skip the
-            # z-order / AttachThreadInput dance, which can bounce activation.
+            # Already active (WinForms Show+Activate succeeded): ensure z-order only.
             set_window_topmost(hwnd, always_on_top)
             return
-        user32.ShowWindow(hwnd, SW_SHOW)
-        user32.ShowWindow(hwnd, SW_RESTORE)
+
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        else:
+            user32.ShowWindow(hwnd, SW_SHOW)
+
+        if hasattr(user32, "AllowSetForegroundWindow"):
+            user32.AllowSetForegroundWindow(ASFW_ANY)
+
         fg_hwnd = user32.GetForegroundWindow()
         fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
         cur_tid = kernel32.GetCurrentThreadId()
@@ -462,18 +658,25 @@ def force_foreground(title: str, always_on_top: bool = True, hwnd: int = 0) -> N
         if win_tid and win_tid != cur_tid:
             attached_win = bool(user32.AttachThreadInput(cur_tid, win_tid, True))
 
-        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
-        user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
-        if not always_on_top:
-            user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
-        user32.BringWindowToTop(hwnd)
-        user32.SetForegroundWindow(hwnd)
-        user32.SetFocus(hwnd)
-
-        if attached_win:
-            user32.AttachThreadInput(cur_tid, win_tid, False)
-        if attached_fg:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
+        try:
+            flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+            # Raise above all normal windows via TOPMOST first, activate while on top,
+            # then drop TOPMOST flag if unpinned so it stays on top of the normal z-order.
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
+            user32.BringWindowToTop(hwnd)
+            ok = bool(user32.SetForegroundWindow(hwnd))
+            if not ok and hasattr(user32, "SwitchToThisWindow"):
+                user32.SwitchToThisWindow(hwnd, True)
+                user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+            if not always_on_top:
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags)
+        finally:
+            if attached_win:
+                user32.AttachThreadInput(cur_tid, win_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
     except Exception:
         pass
 
@@ -539,6 +742,96 @@ def get_window_dpi(hwnd: int) -> int:
         except Exception:
             pass
     return 96
+
+
+def get_selection_anchor(fg_hwnd: int = 0) -> dict[str, int]:
+    """Locate the best screen anchor point near the active text box / caret / cursor,
+    along with the monitor work area and DPI for placing a floating tooltip toolbar."""
+    cur_pt = wintypes.POINT(0, 0)
+    user32.GetCursorPos(ctypes.byref(cur_pt))
+    anchor_x = int(cur_pt.x)
+    anchor_top = int(cur_pt.y) - 10
+    anchor_bottom = int(cur_pt.y) + 16
+    used_caret = False
+
+    if fg_hwnd and user32.IsWindow(wintypes.HWND(fg_hwnd)):
+        try:
+            win_rect = wintypes.RECT()
+            has_win_rect = bool(user32.GetWindowRect(wintypes.HWND(fg_hwnd), ctypes.byref(win_rect)))
+            fg_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(fg_hwnd), None) or 0)
+            if fg_tid:
+                gti = GUITHREADINFO()
+                gti.cbSize = ctypes.sizeof(GUITHREADINFO)
+                if user32.GetGUIThreadInfo(fg_tid, ctypes.byref(gti)):
+                    # 1. Prefer true Win32 caret rect when non-zero (Notepad, Office, WinForms, etc.)
+                    rc = gti.rcCaret
+                    if gti.hwndCaret and (rc.right > rc.left or rc.bottom > rc.top):
+                        p1 = wintypes.POINT(rc.left, rc.top)
+                        p2 = wintypes.POINT(rc.right, rc.bottom)
+                        if user32.ClientToScreen(gti.hwndCaret, ctypes.byref(p1)) and user32.ClientToScreen(
+                            gti.hwndCaret, ctypes.byref(p2)
+                        ):
+                            in_win = (
+                                not has_win_rect
+                                or (
+                                    win_rect.left - 20 <= p1.x <= win_rect.right + 20
+                                    and win_rect.top - 20 <= p1.y <= win_rect.bottom + 20
+                                )
+                            )
+                            if in_win:
+                                anchor_x = int((p1.x + p2.x) // 2)
+                                anchor_top = int(min(p1.y, p2.y))
+                                anchor_bottom = int(max(p1.y, p2.y))
+                                used_caret = True
+
+                    # 2. If caret is virtualized (Chrome/Electron/VS Code) and a smaller focused
+                    #    edit control exists while the cursor is far away (e.g. keyboard Ctrl+A),
+                    #    anchor near the top-center of that focused control.
+                    if not used_caret and gti.hwndFocus and gti.hwndFocus != fg_hwnd:
+                        focus_rect = wintypes.RECT()
+                        if user32.GetWindowRect(gti.hwndFocus, ctypes.byref(focus_rect)):
+                            fw = focus_rect.right - focus_rect.left
+                            fh = focus_rect.bottom - focus_rect.top
+                            win_w = max(1, (win_rect.right - win_rect.left) if has_win_rect else 1920)
+                            win_h = max(1, (win_rect.bottom - win_rect.top) if has_win_rect else 1080)
+                            is_discrete_box = 40 <= fw < int(win_w * 0.85) and 16 <= fh < int(win_h * 0.75)
+                            cursor_inside = (
+                                focus_rect.left - 30 <= cur_pt.x <= focus_rect.right + 30
+                                and focus_rect.top - 30 <= cur_pt.y <= focus_rect.bottom + 30
+                            )
+                            if is_discrete_box and not cursor_inside:
+                                anchor_x = int((focus_rect.left + focus_rect.right) // 2)
+                                anchor_top = int(focus_rect.top)
+                                anchor_bottom = int(focus_rect.bottom)
+        except Exception:
+            pass
+
+    work_left = 0
+    work_top = 0
+    work_right = int(user32.GetSystemMetrics(0))
+    work_bottom = int(user32.GetSystemMetrics(1))
+    pt = wintypes.POINT(anchor_x, anchor_top)
+    hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+    if hmon:
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            work_left = int(mi.rcWork.left)
+            work_top = int(mi.rcWork.top)
+            work_right = int(mi.rcWork.right)
+            work_bottom = int(mi.rcWork.bottom)
+
+    dpi = get_window_dpi(fg_hwnd) if fg_hwnd else 96
+    return {
+        "x": anchor_x,
+        "top": anchor_top,
+        "bottom": anchor_bottom,
+        "workLeft": work_left,
+        "workTop": work_top,
+        "workRight": work_right,
+        "workBottom": work_bottom,
+        "dpi": dpi,
+    }
 
 
 def resize_window_centered(

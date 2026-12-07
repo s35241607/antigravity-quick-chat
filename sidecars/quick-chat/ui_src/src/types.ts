@@ -167,10 +167,90 @@ export interface ImageAttachment {
   name: string
 }
 
+export interface WebShortcut {
+  id: string
+  keyword: string
+  name: string
+  urlTemplate: string
+  homeUrl: string
+  autoPattern: string
+}
+
+export interface SelectionAction {
+  id: string
+  name: string
+  description: string
+  icon: string
+  presetId: string
+  outputMode?: 'replace' | 'chat'
+  prompt: string
+}
+
+export interface CustomSlashPlugin {
+  id: string
+  cmd: string
+  name: string
+  description: string
+  kind: 'prompt' | 'snippet'
+  enabled: boolean
+  presetId: string
+  template: string
+  autoCopy: boolean
+}
+
+export interface ExternalPluginMeta {
+  id: string
+  cmd: string
+  name: string
+  description: string
+  usage: string
+  runtime: 'python' | 'json'
+  kind?: 'prompt' | 'snippet'
+  presetId?: string
+  template?: string
+  autoCopy?: boolean
+  fileName: string
+  filePath: string
+  error: string | null
+}
+
+export interface LocalToolItem {
+  label: string
+  value: string
+  mono?: boolean
+  codeLang?: string
+  badge?: string
+  badgeTone?: 'success' | 'danger' | 'warning' | 'accent'
+  swatch?: string
+  copyable?: boolean
+}
+
+export interface LocalToolResult {
+  title: string
+  subtitle?: string
+  kind: string
+  items: LocalToolItem[]
+  primaryCopy?: string
+}
+
+export interface InstantSuggestion {
+  id: string
+  kind: 'web' | 'tool'
+  badge: string
+  title: string
+  preview: string
+  copyValue?: string
+  url?: string
+  toolResult?: LocalToolResult
+  swatch?: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  actionLabel?: string
+  toolResult?: LocalToolResult
   images?: ImageAttachment[]
   streaming?: boolean
   error?: boolean
@@ -187,6 +267,7 @@ export interface ModelOption {
 export interface AppSettings {
   hotkey: string
   translateHotkey: string
+  selectionActionMode: 'tooltip' | 'menu' | 'direct-translate'
   theme: ThemeSkin
   uiZoom: number
   scaleWindowWithZoom: boolean
@@ -201,6 +282,10 @@ export interface AppSettings {
   prewarmEnabled: boolean
   geminiApiKey: string
   activePresetId: string
+  webShortcuts: WebShortcut[]
+  selectionActions: SelectionAction[]
+  disabledLocalTools: string[]
+  customPlugins: CustomSlashPlugin[]
   presets: Preset[]
 }
 
@@ -217,8 +302,10 @@ export interface StreamEventPayload {
 }
 
 export interface HostActionPayload {
-  type: 'translateSelection'
+  type: 'translateSelection' | 'selectionAction' | 'runSelectionAction'
   text?: string
+  actionId?: string
+  hasPrevWindow?: boolean
 }
 
 export interface PyWebViewApi {
@@ -226,6 +313,8 @@ export interface PyWebViewApi {
     settings: AppSettings
     models: ModelOption[]
     quota: QuotaGroup[]
+    externalPlugins: ExternalPluginMeta[]
+    pluginsDir: string
     hotkeyActive: boolean
     hotkeyError: string | null
     translateHotkeyActive: boolean
@@ -262,6 +351,20 @@ export interface PyWebViewApi {
   toggle_always_on_top: (value: boolean) => Promise<void>
   open_login_terminal: () => Promise<void>
   copy_text: (text: string) => Promise<void>
+  open_url: (url: string) => Promise<{ ok: boolean; error?: string }>
+  paste_to_previous: (text: string) => Promise<{ ok: boolean; error?: string }>
+  reload_plugins: () => Promise<ExternalPluginMeta[]>
+  run_external_plugin: (
+    pluginId: string,
+    arg?: string
+  ) => Promise<{ ok: boolean; result?: LocalToolResult; error?: string }>
+  open_plugins_folder: () => Promise<{ ok: boolean; path?: string; error?: string }>
+  create_example_plugin: () => Promise<{
+    ok: boolean
+    path?: string
+    plugins?: ExternalPluginMeta[]
+    error?: string
+  }>
   synthesize_speech: (
     text: string,
     lang?: string,
