@@ -27,19 +27,26 @@ RATE = "+12%"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 # Minimum length of each scene (the animation needs this long) — see intro.html.
-BASE = [2.9, 3.4, 5.1, 4.2, 3.6, 3.4, 3.9]
+# 0 intro, 1 problem, 2 Alt+Space, 3 Alt+E toolbar (web page → chat box), 4 / palette,
+# 5 themes, 6 feature cards, 7 outro.
+BASE = [2.9, 3.4, 5.1, 9.2, 4.4, 3.6, 3.4, 3.9]
 
-# (scene index, offset within scene, text). Scene 2 has two lines; the second one
-# lands on the "現在，只要一個熱鍵" title card (cue s2b).
+# Default cue offsets (seconds into their scene) for lines placed with offset None:
+# s2b = the "現在，只要一個熱鍵" title card, s4b = the in-place replace half of scene 3.
+CUE_DEFAULTS = {"s2b": 2.5, "s4b": 5.4}
+
+# (scene index, offset within scene or None = follow the previous line on a cue, text, cue)
 LINES = [
-    (0, 0.35, "這是 Antigravity Quick Chat。"),
-    (1, 0.15, "只想查個單字，卻要切視窗、開新對話？"),
-    (1, None, "現在，只要一個熱鍵。"),
-    (2, 0.15, "按下 Alt 加空白鍵，小窗立刻出現，翻譯馬上整理成卡片，還能直接朗讀。"),
-    (3, 0.35, "在任何地方反白文字，Alt、Shift、T，一鍵翻譯。"),
-    (4, 0.3, "十二套暗色與亮色風格，即點即換。"),
-    (5, 0.25, "零本機連接埠，待機幾乎不吃 CPU，額度一眼掌握。"),
-    (6, 1.0, "Antigravity Quick Chat。隨叫隨到，用完即走。"),
+    (0, 0.35, "這是 Antigravity Quick Chat。", None),
+    (1, 0.15, "只想查個單字，卻要切視窗、開新對話？", None),
+    (1, None, "現在，只要一個熱鍵。", "s2b"),
+    (2, 0.15, "按下 Alt 加空白鍵，小窗立刻出現，翻譯馬上整理成卡片，還能直接朗讀。", None),
+    (3, 0.35, "在任何地方反白文字，按 Alt 加 E，浮動工具列一鍵翻譯，網頁上直接顯示結果。", None),
+    (3, None, "如果是在輸入框裡，就直接原地替換。", "s4b"),
+    (4, 0.3, "輸入斜線，快捷網址和十五種離線工具隨手可用，不耗任何額度。", None),
+    (5, 0.3, "十二套暗色與亮色風格，即點即換。", None),
+    (6, 0.25, "零本機連接埠，待機幾乎不吃 CPU，額度一眼掌握。", None),
+    (7, 1.0, "Antigravity Quick Chat。隨叫隨到，用完即走。", None),
 ]
 
 
@@ -60,7 +67,7 @@ def load_audio(path: Path) -> np.ndarray:
 
 def synth_voices(tmp: Path) -> list[np.ndarray]:
     clips = []
-    for i, (_, _, text) in enumerate(LINES):
+    for i, (_, _, text, _) in enumerate(LINES):
         p = tmp / f"line{i}.mp3"
         asyncio.run(_tts(text, p))
         clips.append(load_audio(p))
@@ -71,19 +78,21 @@ def synth_voices(tmp: Path) -> list[np.ndarray]:
 def plan(clips: list[np.ndarray]):
     scenes = list(BASE)
     placements = []  # (scene, offset, clip)
-    cue_s2b = 2.5
-    for (sc, off, _), clip in zip(LINES, clips):
+    cues = dict(CUE_DEFAULTS)
+    for (sc, off, _, cue), clip in zip(LINES, clips):
         dur = len(clip) / SR
-        if off is None:  # second scene-2 line: right after the first, at least at the default cue
+        if off is None:  # follow the previous line, at least at the cue's default offset
             prev_end = placements[-1][1] + len(placements[-1][2]) / SR
-            off = max(2.5, prev_end + 0.3)
-            cue_s2b = off - 0.05
+            off = max(CUE_DEFAULTS[cue], prev_end + 0.3)
+            cues[cue] = off - 0.05
         placements.append((sc, off, clip))
         tail = 1.4 if sc == len(BASE) - 1 else 0.55
-        scenes[sc] = max(scenes[sc], off + dur + tail)
+        # part B of scene 3 needs ~3.3s of animation after its cue
+        need = cues["s4b"] + 3.4 if cue == "s4b" else 0
+        scenes[sc] = max(scenes[sc], off + dur + tail, need)
     scenes = [round(s, 3) for s in scenes]
     starts = np.concatenate([[0], np.cumsum(scenes)[:-1]])
-    return scenes, starts, placements, {"s2b": round(cue_s2b, 3)}
+    return scenes, starts, placements, {k: round(v, 3) for k, v in cues.items()}
 
 
 # ---------------------------------------------------------------- synthesis helpers
@@ -242,7 +251,7 @@ def sfx_chime() -> np.ndarray:
 
 def effects(total: float, st, cue) -> np.ndarray:
     buf = np.zeros(int(total * SR))
-    s1, s2, s3, s4, s5, s6, s7 = st
+    s1, s2, s3, s4, s5, s6, s7, s8 = st
     add(buf, sfx_chime(), s1 + 0.15, 0.35)
     for i in range(4):  # strike-throughs
         add(buf, sfx_tick(), s2 + cue["s2b"] - 0.9 + i * 0.1, 0.18)
@@ -254,18 +263,38 @@ def effects(total: float, st, cue) -> np.ndarray:
     add(buf, sfx_tick(), s3 + 2.35, 0.25)
     for i in range(3):
         add(buf, sfx_blip(i * 2), s3 + 2.98 + i * 0.16, 0.22)
+    # scene 4, part A (web page): Alt+E → toolbar → "1" → result card
     add(buf, sfx_whoosh(0.6), s4 + 0.05, 0.18)
-    for i in range(3):
+    for i in range(2):
         add(buf, sfx_click(), s4 + 2.4 + i * 0.07, 0.45)
-    add(buf, sfx_pop(), s4 + 2.8, 0.35)
+    add(buf, sfx_pop(), s4 + 2.7, 0.3)
+    add(buf, sfx_tick(), s4 + 3.2, 0.3)
+    add(buf, sfx_blip(4), s4 + 4.0, 0.25)
+    # part B (chat input): Alt+E → toolbar → "1" → replaced in place
+    b4 = s4 + cue["s4b"]
+    add(buf, sfx_whoosh(0.5), b4 - 0.1, 0.16)
+    for i in range(2):
+        add(buf, sfx_click(), b4 + 0.95 + i * 0.07, 0.45)
+    add(buf, sfx_pop(), b4 + 1.2, 0.3)
+    add(buf, sfx_tick(), b4 + 1.7, 0.3)
+    add(buf, sfx_chime(), b4 + 2.5, 0.3)
+    # scene 5: "/" palette, typing, result card
     add(buf, sfx_whoosh(0.5), s5, 0.18)
+    add(buf, sfx_click(), s5 + 0.6, 0.35); add(buf, sfx_pop(), s5 + 0.72, 0.25)
+    for i in range(3):
+        add(buf, sfx_tick(), s5 + 1.1 + i * 0.2, 0.12)
+    for i in range(8):
+        add(buf, sfx_click(), s5 + 1.95 + i * 0.095, 0.16)
+    add(buf, sfx_click(), s5 + 2.9, 0.45); add(buf, sfx_blip(2), s5 + 3.1, 0.25)
+    # scene 6: themes, scene 7: feature cards, scene 8: outro
+    add(buf, sfx_whoosh(0.5), s6, 0.18)
     for i in range(1, 12):
-        add(buf, sfx_tick(), s5 + 0.55 + i * 0.23, 0.12)
+        add(buf, sfx_tick(), s6 + 0.55 + i * 0.23, 0.12)
     for i in range(4):
-        add(buf, sfx_blip(i), s6 + 0.38 + i * 0.13, 0.16)
-    add(buf, sfx_click(), s7 + 0.45, 0.5)
-    add(buf, sfx_whoosh(0.5), s7 + 0.5, 0.2)
-    add(buf, sfx_chime(), s7 + 1.0, 0.4)
+        add(buf, sfx_blip(i), s7 + 0.38 + i * 0.13, 0.16)
+    add(buf, sfx_click(), s8 + 0.45, 0.5)
+    add(buf, sfx_whoosh(0.5), s8 + 0.5, 0.2)
+    add(buf, sfx_chime(), s8 + 1.0, 0.4)
     return buf
 
 
@@ -286,7 +315,7 @@ def main() -> None:
     for sc, off, clip in placements:
         add(voice, clip / (np.max(np.abs(clip)) + 1e-9), starts[sc] + off, 0.8)
 
-    mus = music(total, drums_from=starts[2], drums_to=starts[6] + 0.3)
+    mus = music(total, drums_from=starts[2], drums_to=starts[7] + 0.3)
     mus /= np.max(np.abs(mus)) + 1e-9
     # duck the music under the narration
     active = (np.abs(voice) > 0.02).astype(np.float32)

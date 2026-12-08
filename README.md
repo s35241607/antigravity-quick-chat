@@ -20,7 +20,7 @@
 
 ## 操作示範 Demo
 
-https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
+https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
 
 <p align="center"><sub>🔊 1080p / 60fps，含中文旁白與配樂（請開啟聲音）・ 動畫原始碼：<a href="docs/video/intro.html">docs/video/intro.html</a>（HTML 動態排版，<code>build_audio.py</code> 產生配音配樂、<code>render.py</code> 輸出影片）</sub></p>
 
@@ -31,13 +31,21 @@ https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
 </p>
 </details>
 
-> 按下 **`Alt + Space`** 隨時喚出懸浮小窗，輸入問題或在文字框按 **`Alt + E`** 喚出浮動動作列一鍵翻譯 / 潤飾並原地替換，用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
+> 按下 **`Alt + Space`** 隨時喚出懸浮小窗；在任何軟體反白文字按 **`Alt + E`** 喚出浮動動作列，一鍵翻譯 / 潤飾——**輸入框裡原地替換，網頁或聊天訊息則直接在懸浮窗顯示結果**。輸入 **`/`** 開啟指令面板，快捷網址與 15 種離線小工具不耗額度。用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
 
 ---
 
 ## 核心特色 Highlights
 
-- **全域熱鍵秒開秒收**：預設 `Alt + Space` 喚出 / 隱藏、`Alt + E` 在任何軟體反白或對焦文字框喚出浮動動作列（支援**自訂鍵盤錄製熱鍵**）。
+- **全域熱鍵秒開秒收**：預設 `Alt + Space` 喚出 / 隱藏、`Alt + E` 在任何軟體反白或對焦文字框喚出浮動動作列（支援**自訂鍵盤錄製熱鍵**）。多螢幕環境下視窗會出現在**滑鼠所在的螢幕**，反白快選也會留在原本操作的螢幕。
+- **反白浮動動作列（`Alt + E`）**：
+  - 在游標 / 文字框旁彈出迷你工具列，按 **`1` ~ `9`** 或點擊執行動作；內建**翻譯**（自動判斷：中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可「自訂…」臨時下指令。
+  - **自動判斷選取位置**：在可編輯的輸入框內直接**原地替換**原文；選取的是網頁、文件或聊天泡泡等唯讀文字時，結果改顯示在**懸浮窗卡片**中，可一鍵**複製**或**貼上**，不會誤貼到別處。
+  - 未框選文字時自動擷取游標到輸入框開頭的內容；動作可在設定中自由新增、**拖曳排序**（對應數字鍵）與刪除，並分別指定「原地替換」或「在主視窗顯示」。
+- **`/` 指令面板：快捷網址＋離線工具**：
+  - **快捷網址**：輸入 `/g 關鍵字`、`/gh`、`/jira 123` 等關鍵字直接開啟搜尋或內部系統，支援 `{q}` / `{raw}` 網址樣板與正規表示式自動偵測（例如貼上單號自動建議開啟）。
+  - **15 種零額度離線工具**：`/calc` 計算機、`/ts` 時間戳、`/jwt` 解碼、`/json` 美化轉 TypeScript、`/b64`、`/url`、`/color`、`/case`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count` 等，全程在本機運算、不發出任何網路請求，貼上 JWT / JSON 也會自動辨識。
+  - **擴充外掛（Slash Plugins）**：可在設定中以 GUI 建立 Prompt / 文字片段外掛，或把 `.py` / `.json` 外掛放進外掛資料夾自動載入。
 - **零本機 Port、免另開後端**：Vue 3 前端打包成單檔 HTML 直接嵌入 Windows 原生 Edge WebView2（`pywebview`），無 FastAPI / 無 TCP Port，待機 CPU 近乎 0%。
 - **沿用 Antigravity 帳號額度 ＋ 即時額度監控**：透過官方 `agy` CLI 常駐串流（`stream-json`）並內建背景預熱快取，頂部直接顯示 **5 小時額度**與**每週額度**剩餘比例（也支援選填 Gemini API Key 啟用 0.5 秒極速純聊模式）。
 - **翻譯專屬互動卡片 ＋ 微軟自然語音（TTS）**：
@@ -45,8 +53,10 @@ https://github.com/user-attachments/assets/8829f216-6bac-4977-aac3-0c73806ff327
   - 翻**整段句子**時譯文與「補充說明」分離，一鍵複製純淨整段譯文不混入多餘雜訊。
 - **多主題角色切換（Presets）**：內建 **翻譯**、**閒聊**、**程式快問**，`Ctrl + 1~9` 秒切，並可在設定自由新增、編輯各自專屬的 System Prompt、向量圖示與模型。
 - **12 套精選暗色 / 亮色風格（點擊即時預覽）**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘，同步聯動 Windows 11 原生圓角與邊框色。
+- **介面縮放 70%–150%**：`Ctrl + +` / `Ctrl + -` / `Ctrl + 0` 即時縮放，視窗大小可選擇等比跟著縮放，高 DPI 螢幕也清晰。
 - **支援 `Ctrl + V` 貼上截圖提問**：直接貼上報錯截圖或英文圖片辨識翻譯，清空時自動刪除暫存圖檔。
-- **自動收合與資源回收**：取消置頂時點視窗外自動隱藏（Hide on Blur）；背景閒置超過設定時間自動回收 `agy` 程序並清理暫存對話。
+- **自動收合與資源回收**：取消置頂時點視窗外自動隱藏（Hide on Blur），並會忽略背景 `agy` 啟動時終端機視窗閃現等誤觸，不會莫名收起；背景閒置超過設定時間自動回收 `agy` 程序並清理暫存對話，重新喚出時自動預熱。
+- **企業網路友善**：語音朗讀自動套用 `HTTPS_PROXY` / `HTTP_PROXY` 並信任 Windows 根憑證，公司 Proxy 環境也能正常發音。
 
 ---
 
@@ -86,7 +96,7 @@ cd antigravity-quick-chat
 
 安裝完成後：
 - 開啟 **Antigravity App** 即會透過 Sidecar 自動常駐背景並管理生命週期。
-- 若想**不開 Antigravity 也開機常駐**，可在 Quick Chat 的 **「⚙️ 設定 → 熱鍵與速度」** 開啟 **「Windows 開機自動啟動」**。
+- 若想**不開 Antigravity 也開機常駐**，可在 Quick Chat 的 **「⚙️ 設定 → 熱鍵與效能」** 開啟 **「Windows 開機自動啟動」**。
 - 也可隨時雙擊 `%USERPROFILE%\.gemini\config\plugins\quick-chat\sidecars\quick-chat\launch.cmd` 手動啟動。
 
 ---
@@ -97,6 +107,9 @@ cd antigravity-quick-chat
 | :--- | :--- |
 | `Alt + Space` | 全域喚出 / 隱藏 Quick Chat（可在設定點擊錄製自訂） |
 | `Alt + E` | 在任何軟體反白文字（或未框選直接讀游標到最前面）喚出浮動動作列（可在設定點擊錄製自訂或停用） |
+| `1` ~ `9`（浮動動作列） | 執行對應的反白動作；`Esc` 關閉動作列或取消執行中的動作 |
+| `/` | 開啟指令面板：快捷網址（如 `/g`、`/gh`）、離線工具（如 `/calc`、`/jwt`、`/json`）與擴充外掛 |
+| `Ctrl + +` / `-` / `0` | 放大 / 縮小 / 重設介面縮放（70%–150%） |
 | `Ctrl + 1` ~ `9` | 快速切換主題分頁（翻譯 / 閒聊 / 程式快問 / 自訂主題） |
 | `Ctrl + Shift + C` | 複製最新一則主要譯文 / 回覆（可設定複製後自動隱藏） |
 | `Ctrl + Shift + R` | 朗讀（或停止朗讀）最新一則譯文 |
@@ -130,12 +143,16 @@ antigravity-quick-chat/
     ├── sidecar.json             # Antigravity Sidecar 定義（相對路徑）
     ├── app.py                   # pywebview 懸浮視窗、系統匣與 JS Bridge
     ├── agy_bridge.py            # agy stream-json 常駐預熱、額度查詢、閒置回收與 API 快通道
-    ├── hotkey.py                # Win32 雙全域熱鍵、反白取字、DWM 圓角與開機自啟
-    ├── tts_engine.py            # Microsoft Edge Neural TTS 語音合成與記憶體快取
+    ├── hotkey.py                # Win32 雙全域熱鍵、反白取字、多螢幕定位、DWM 圓角與開機自啟
+    ├── selection_tooltip.py     # 原生 WinForms 反白浮動動作列（原地替換 / 懸浮結果卡片）
+    ├── plugin_loader.py         # 外部 .py / .json 擴充外掛載入
+    ├── tts_engine.py            # Microsoft Edge Neural TTS 語音合成、記憶體快取與 Proxy 支援
     ├── storage.py               # 主題與設定持久化（存於本機 sidecar_data）
     ├── ui/index.html            # 預編譯單檔前端（零 Port 直接載入）
-    └── ui_src/                  # Vue 3 + Vite + TypeScript 原始碼
+    └── ui_src/                  # Vue 3 + Vite + TypeScript 原始碼（含 / 指令面板與離線工具）
 ```
+
+貢獻前請先閱讀 [AGENTS.md](AGENTS.md)（建置、同步與 Windows 平台注意事項）與 [DESIGN.md](DESIGN.md)（視覺設計規範）。
 
 ---
 

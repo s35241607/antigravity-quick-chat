@@ -139,8 +139,55 @@
   #doc p { font: 19px/1.75 Georgia, 'Times New Roman', serif; color: #374151; }
   #selw { position: relative; display: inline-block; }
   #selw .hl { position: absolute; left: -2px; top: 4px; bottom: 2px; width: 0; background: rgba(59,130,246,.28); border-radius: 3px; }
-  #pop { width: 470px; }
-  #pop .qc-body { height: auto; padding: 12px 14px 14px; }
+  /* ---------- native floating selection toolbar (sakura-night skin, mirrors selection_tooltip.py) ---------- */
+  .tip { position: absolute; background: #1c1420; border: 1px solid #462e50; border-radius: 10px; box-shadow: 0 18px 40px rgba(0,0,0,.45); font: 500 14px var(--sans); color: #faf0f6; white-space: nowrap; }
+  .tip-acts { display: flex; align-items: center; gap: 5px; padding: 6px 7px; }
+  .tc { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 6px; border-radius: 7px; background: #261b2c; border: 1px solid #462e50; }
+  .tc i { font: 700 11px var(--mono); font-style: normal; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; background: #1c1420; color: #f472b6; }
+  .tc.hot { background: #3a1e33; border-color: #f472b6; color: #f472b6; }
+  .tc.hot i { background: #f472b6; color: #1c1420; }
+  .tc.ghost { background: transparent; border-color: transparent; color: #b597ac; padding: 0 10px; }
+  .tx { width: 26px; height: 30px; display: grid; place-items: center; color: #b597ac; font-size: 16px; }
+  .tip-busy { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
+  .tip-busy .dot, .tip-res .dot { width: 7px; height: 7px; border-radius: 50%; background: #f472b6; }
+  .tip-busy .tc { padding: 0 10px; color: #b597ac; }
+  .tip-res { width: 370px; padding: 8px; }
+  .tip-res .hd { display: flex; align-items: center; gap: 6px; height: 30px; }
+  .tip-res .hd .ttl { display: flex; align-items: center; gap: 9px; margin-left: 2px; flex: 1; }
+  .tip-res .hd .tc { padding: 0 12px; }
+  .tip-res .bd { margin-top: 6px; padding: 9px 10px; border-radius: 7px; background: #261b2c; border: 1px solid #462e50; font: 500 15px/1.55 var(--sans); white-space: normal; }
+  .tip-res .bd small { display: block; font-size: 13px; color: #b597ac; margin-top: 2px; }
+
+  /* ---------- chat app (in-place replace scene) ---------- */
+  #chat { width: 700px; border-radius: 16px; overflow: hidden; background: #ffffff; color: #1f2937; box-shadow: 0 40px 90px rgba(0,0,0,.55); }
+  #chat .bar { height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 18px; background: #f5f3ff; border-bottom: 1px solid #ede9fe; font: 700 15px var(--sans); color: #4c1d95; }
+  #chat .bar span { font: 500 13px var(--sans); color: #8b7fb0; }
+  #chat .msgs { padding: 18px 22px 8px; }
+  #chat .m { display: flex; gap: 10px; align-items: flex-start; }
+  #chat .av { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #a5b4fc, #f9a8d4); flex: none; }
+  #chat .m b { font: 700 14px var(--sans); color: #111827; }
+  #chat .m p { font: 15px/1.5 var(--sans); color: #374151; margin-top: 2px; }
+  #chat .inp { position: relative; margin: 12px 18px 18px; height: 50px; border-radius: 12px; border: 1.5px solid #c7d2fe; background: #fafaff; display: flex; align-items: center; padding: 0 16px; font: 500 17px var(--sans); color: #111827; }
+  #chat .inp .txt { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); white-space: nowrap; }
+  #chat .inp .sel { background: rgba(59,130,246,.28); border-radius: 3px; }
+  #chat .inp .new { color: #111827; }
+  #chat .inp .flash { position: absolute; inset: -2px; border-radius: 13px; border: 2px solid #f472b6; opacity: 0; }
+
+  /* ---------- slash command palette scene ---------- */
+  #win3 { width: 640px; }
+  #win3 .qc-body { height: 300px; padding: 14px 16px 8px; }
+  .pal { border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--border-strong); padding: 6px; box-shadow: 0 16px 36px rgba(0,0,0,.35); }
+  .pal .grp { font: 600 11px var(--sans); color: var(--tx3); letter-spacing: .5px; padding: 6px 10px 4px; }
+  .pr { display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 10px; border-radius: 8px; font: 14px var(--sans); color: var(--tx2); }
+  .pr code { font: 600 13px var(--mono); color: var(--tx1); min-width: 62px; }
+  .pr .tag { margin-left: auto; font: 600 11px var(--sans); padding: 2px 7px; border-radius: 6px; background: var(--acc-soft); color: var(--acc); }
+  .pr.on { background: var(--acc-soft); color: var(--tx1); }
+  .tool { border-radius: 14px; background: var(--bg-surface); border: 1px solid var(--border); padding: 14px 16px; }
+  .tool .th { display: flex; align-items: center; gap: 8px; font: 600 13px var(--sans); color: var(--tx2); }
+  .tool .th .badge { margin-left: auto; font: 600 11px var(--sans); padding: 3px 8px; border-radius: 6px; background: rgba(74,222,128,.14); color: #4ade80; }
+  .tool .expr { font: 15px var(--mono); color: var(--tx2); margin-top: 12px; }
+  .tool .res { font: 700 44px var(--display); color: var(--tx1); margin-top: 4px; letter-spacing: -.5px; }
+  .tool .res em { font-style: normal; color: var(--acc); }
 
   /* ---------- cursor ---------- */
   #cursor { width: 26px; height: 26px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.45)); }
@@ -257,18 +304,61 @@
       <p>Most of my favorite utilities started as weekend hacks. Stumbling onto the right one at the right moment feels like pure <span id="selw"><span class="hl" id="hl"></span>serendipity</span>, and that small delight is what keeps me building.</p>
     </div>
   </div>
-  <div class="abs keys sm" id="k2" style="left:0;top:0">
-    <div class="kc">Alt</div><span class="plus">+</span><div class="kc">Shift</div><span class="plus">+</span><div class="kc">T</div>
+  <!-- part B: chat input, replaced in place -->
+  <div class="abs" id="chat" style="left:290px;top:170px">
+    <div class="bar">專案討論 <span># dev-team</span></div>
+    <div class="msgs"><div class="m"><i class="av"></i><div><b>Alex</b><p>Is the export feature ready for review?</p></div></div></div>
+    <div class="inp"><span class="txt" id="ctxtOld"><span class="sel" id="csel">這個功能我下午會補上測試</span></span><span class="txt new" id="ctxtNew">I'll add tests for this feature this afternoon.</span><i class="flash" id="cflash"></i></div>
   </div>
-  <div class="qc" id="pop" style="left:720px;top:300px">
-    <div class="qc-body">
-      <div class="ahead"><span class="ai">文A</span>翻譯 <span class="ms">1.4s</span></div>
-      <div class="row" style="margin-left:0"><div><b>serendipity</b><small>名詞 (n.)，意外的美好發現、機緣巧合</small></div><div class="btns"><span class="btn spk" id="spk2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8"/></svg><i class="ring" id="ring3"></i><i class="ring" id="ring4"></i></span><span class="btn">0.75x</span><span class="btn txt">複製</span></div></div>
-      <div class="note" style="margin-left:2px">／ˌser.ənˈdɪp.ə.ti／ 常用於「機緣巧合下遇見好事」。</div>
-    </div>
+
+  <div class="abs keys sm" id="k2" style="left:0;top:0">
+    <div class="kc">Alt</div><span class="plus">+</span><div class="kc">E</div>
+  </div>
+  <!-- the native floating toolbar: actions → busy → result (read-only text) -->
+  <div class="tip tip-acts" id="tipA">
+    <span class="tc" id="tipA1"><i>1</i>翻譯</span><span class="tc"><i>2</i>中文潤飾</span><span class="tc"><i>3</i>商務英文潤飾</span><span class="tc"><i>4</i>整理重點</span><span class="tc"><i>5</i>解釋 / 除錯</span><span class="tc ghost">自訂…</span><span class="tx">×</span>
+  </div>
+  <div class="tip tip-busy" id="tipBusy"><b class="dot"></b><span>正在執行「翻譯」<span id="busyDots">.</span></span><span class="tc">取消 Esc</span></div>
+  <div class="tip tip-res" id="tipRes">
+    <div class="hd"><span class="ttl"><b class="dot"></b>翻譯</span><span class="tc">複製</span><span class="tc">貼上</span><span class="tx">×</span></div>
+    <div class="bd">意外的美好發現、機緣巧合<small>常指在不經意間遇見好事。</small></div>
   </div>
   <svg class="abs" id="cursor" viewBox="0 0 24 24" style="left:0;top:0"><path d="M4 2.5v17.2l4.6-4.3 3 6.6 3-1.4-3-6.4h6.3z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
-  <div class="abs cap" id="cap2" style="left:640px;top:648px"><span class="num">2</span><span class="t">任何軟體反白文字 <em>・ 一鍵翻譯＋自然人聲朗讀</em></span></div>
+  <div class="abs cap" id="cap2" style="left:640px;top:648px"><span class="num">2</span><span class="t">任何軟體反白按 Alt+E <em id="cap2b">・ 網頁文字直接顯示結果</em></span></div>
+
+  <!-- ===== S5 slash command palette ===== -->
+  <div class="qc" id="win3" style="left:320px;top:40px">
+    <div class="qc-head">
+      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
+      <div class="sp"></div>
+      <div class="model"><i></i><b>78%</b></div>
+    </div>
+    <div class="qc-body">
+      <div class="pal" id="pal">
+        <div class="grp">快捷網址</div>
+        <div class="pr" id="pr0"><code>/g</code>Google 搜尋<span class="tag">網址</span></div>
+        <div class="pr" id="pr1"><code>/jira</code>公司 Jira 工單<span class="tag">網址</span></div>
+        <div class="grp">離線工具・零額度</div>
+        <div class="pr" id="pr2"><code>/calc</code>安全數學計算與進位轉換<span class="tag">本機</span></div>
+        <div class="pr" id="pr3"><code>/jwt</code>本地解碼 JWT 與過期狀態<span class="tag">本機</span></div>
+        <div class="pr" id="pr4"><code>/json</code>JSON 美化與轉 TypeScript<span class="tag">本機</span></div>
+        <div class="pr" id="pr5"><code>/ts</code>Unix Timestamp ⇄ 台北時間<span class="tag">本機</span></div>
+      </div>
+      <div class="tool" id="tool">
+        <div class="th">計算機 /calc <span class="badge">本機運算・0 額度</span></div>
+        <div class="expr">(1280 + 320) * 1.05</div>
+        <div class="res">= <em>1,680</em></div>
+      </div>
+    </div>
+    <div class="qc-comp">
+      <span class="typed" id="w3typed"></span><span class="caret" id="w3caret"></span>
+      <span class="ph" id="w3ph" style="left:16px">輸入 / 開啟快捷網址與擴充工具…</span>
+      <span class="send" id="w3send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+    </div>
+    <div style="height:14px"></div>
+  </div>
+  <div class="abs cap" id="cap4" style="left:640px;top:648px"><span class="num">3</span><span class="t">輸入 / 指令面板 <em>・ 快捷網址＋15 種離線工具，不耗額度</em></span></div>
 
   <!-- ===== S5 themes ===== -->
   <div class="abs" id="tname" style="right:760px;top:330px;width:420px">
@@ -297,7 +387,7 @@
     <div class="qc-comp"><span class="ph" style="left:16px">在「翻譯」快速提問…</span><span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span></div>
     <div style="height:14px"></div>
   </div>
-  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">3</span><span class="t">12 套暗／亮風格 <em>・ 點擊即時預覽，聯動 Win11 圓角邊框</em></span></div>
+  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">4</span><span class="t">12 套暗／亮風格 <em>・ 點擊即時預覽，聯動 Win11 圓角邊框</em></span></div>
 
   <!-- ===== S6 features ===== -->
   <div class="abs h-lg" id="s6h" style="left:0;right:0;top:120px;text-align:center">輕巧、安靜，<span class="grad">沿用你的 Antigravity 額度</span></div>
@@ -409,7 +499,7 @@ function measure() {
 /* ============ timeline (seconds) ============ */
 // Scene lengths and cue offsets. build_audio.py rewrites timeline.js so the
 // scenes stretch to fit the narration; these defaults apply without it.
-const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 4.2, 3.6, 3.4, 3.9], cues: { s2b: 2.5 } }, window.TIMELINE || {});
+const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 9.2, 4.4, 3.6, 3.4, 3.9], cues: { s2b: 2.5, s4b: 5.4 } }, window.TIMELINE || {});
 const CUE = TL.cues;
 const T = {};
 let DURATION = 0;
@@ -492,35 +582,108 @@ function render(t) {
     rise($('cap1'), t, a + 1.6, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S4: highlight + Alt+Shift+T ---- */
+  /* ---- S4: highlight + Alt+E floating toolbar ---- */
+  // Part A (read-only web page): result shows inside the toolbar.
+  // Part B (chat input box, from cue s4b): the selection is replaced in place.
   {
     const [a, b] = T.s4;
-    const di = eOut5(prog(t, a + .05, .7)), dout = eInOut(prog(t, b - .4, .4));
+    const c = a + CUE.s4b;                       // part B start
+    const di = eOut5(prog(t, a + .05, .7)), dout = eInOut(prog(t, c - .45, .4));
     set($('doc'), { o: di * (1 - dout), y: (1 - di) * 50 - dout * 30, s: lerp(.94, 1, di), blur: dout * 10 });
     // cursor path: enter → start of word → drag to end
     const sx = selRect.x, sy = selRect.y + selRect.h * .55, ex = selRect.x + selRect.w;
     const c1 = eInOut(prog(t, a + .45, .7)), c2 = eInOut(prog(t, a + 1.25, .6));
     let cx = lerp(1180, sx - 4, c1), cy = lerp(660, sy, c1);
     cx = lerp(cx, ex + 2, c2);
-    const cv = vis(t, a + .35, a + 3.0, .3, .3);
+    const cv = vis(t, a + .35, a + 2.9, .3, .3);
     set($('cursor'), { o: cv, x: cx - 4, y: cy - 2 });
     $('hl').style.width = `${(c2 * (selRect.w + 4)).toFixed(1)}px`;
-    // keycaps near selection
-    const k = $('k2'), kin = spring(prog(t, a + 1.95, .55)), kout = eIn(prog(t, a + 3.0, .3));
-    set(k, { o: clamp(kin * 2) * (1 - kout) * (1 - dout), s: lerp(.6, 1, kin), x: 280, y: 450, base: '' });
-    const kcs = k.querySelectorAll('.kc'); press(kcs[0], t, a + 2.4); press(kcs[1], t, a + 2.47); press(kcs[2], t, a + 2.54);
-    // popup
-    const pi = spring(prog(t, a + 2.75, .85));
-    set($('pop'), { o: clamp(pi * 2.5) * (1 - dout), y: (1 - pi) * 40, s: lerp(.85, 1, pi) * (1 - dout * .1), blur: dout * 10 });
-    const live = t >= a + 3.35 && t < a + 4.2;
-    $('spk2').classList.toggle('live', live);
-    ringPulse($('ring3'), t, a + 3.4); ringPulse($('ring4'), t, a + 3.75);
+
+    // Alt+E keycaps: once for part A, again for part B
+    const k = $('k2'), kcs = k.querySelectorAll('.kc');
+    const kA = spring(prog(t, a + 1.95, .55)) * (1 - eIn(prog(t, a + 2.95, .3)));
+    const kB = spring(prog(t, c + .55, .55)) * (1 - eIn(prog(t, c + 1.55, .3)));
+    const inB = t >= c;
+    set(k, { o: clamp((inB ? kB : kA) * 2), s: lerp(.6, 1, inB ? kB : kA), x: inB ? 560 : 300, y: inB ? 420 : 450 });
+    press(kcs[0], t, inB ? c + .95 : a + 2.4); press(kcs[1], t, inB ? c + 1.02 : a + 2.47);
+
+    // toolbar anchor: centred above the selection (A) or above the input box (B)
+    const anchorX = inB ? 640 : sx + selRect.w / 2;
+    const anchorTop = inB ? 292 : selRect.y - 10;
+    const place = (el, o, dy, s) => {
+      const w = el.offsetWidth, h = el.offsetHeight;
+      el.style.left = `${(anchorX - w / 2).toFixed(1)}px`; el.style.top = `${(anchorTop - h).toFixed(1)}px`;
+      set(el, { o, y: dy, s });
+    };
+    const t0 = inB ? c + 1.15 : a + 2.65;          // toolbar appears
+    const tPick = t0 + .55;                       // "1" pressed
+    const tDone = t0 + 1.35;                      // model answered
+    const ai = spring(prog(t, t0, .6)), ao = eIn(prog(t, tPick + .12, .18));
+    place($('tipA'), clamp(ai * 2) * (1 - ao), (1 - ai) * 12, lerp(.92, 1, ai));
+    $('tipA1').classList.toggle('hot', t >= tPick - .15);
+    const bi = eOut(prog(t, tPick + .26, .2)), bo = eIn(prog(t, tDone, .18));
+    place($('tipBusy'), bi * (1 - bo), 0, 1);
+    $('busyDots').textContent = '.'.repeat(1 + Math.floor(Math.max(0, t - tPick) / .34) % 3);
+    const ri = spring(prog(t, a + 2.65 + 1.35, .7)), ro = eIn(prog(t, c - .45, .35));
+    if (!inB) place($('tipRes'), clamp(ri * 2) * (1 - ro), (1 - ri) * 14, lerp(.94, 1, ri));
+    else set($('tipRes'), { o: 0 });
+
+    // part B: chat app, Ctrl+A selection, replaced in place
+    const ci = eOut5(prog(t, c - .1, .6)), co = eInOut(prog(t, b - .4, .4));
+    set($('chat'), { o: ci * (1 - co), y: (1 - ci) * 50 - co * 30, s: lerp(.94, 1, ci), blur: co * 10 });
+    const selOn = t >= c + .35;
+    $('csel').style.background = selOn && t < tDone ? 'rgba(59,130,246,.28)' : 'transparent';
+    const swap = inB ? eOut(prog(t, tDone + .05, .35)) : 0;
+    $('ctxtOld').style.opacity = (1 - swap).toFixed(3);
+    $('ctxtNew').style.opacity = swap.toFixed(3);
+    $('ctxtNew').style.transform = `translateY(calc(-50% + ${((1 - swap) * 8).toFixed(1)}px))`;
+    const fl = inB ? prog(t, tDone + .05, .9) : 0;
+    $('cflash').style.opacity = fl > 0 && fl < 1 ? (1 - fl).toFixed(3) : 0;
+
     rise($('cap2'), t, a + .4, b - .4, { base: 'translateX(-50%)' });
+    $('cap2b').textContent = inB ? '・ 輸入框裡原地替換' : '・ 網頁文字直接顯示結果';
   }
 
-  /* ---- S5: theme cycler ---- */
+  /* ---- S5: slash command palette ---- */
   {
     const [a, b] = T.s5;
+    const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, b - .4, .4));
+    set($('win3'), { o: clamp(wi * 2.5) * (1 - wo), y: (1 - wi) * 60 + wo * 40, s: lerp(.9, 1, wi) * lerp(1, .92, wo), blur: wo * 10 });
+    const full = '/calc (1280 + 320) * 1.05';
+    let typed = '';
+    if (t >= a + .6) typed = '/';
+    const tp = prog(t, a + 1.95, .75);
+    if (tp > 0) typed = full.slice(0, 1 + Math.round(tp * (full.length - 1)));
+    const sent = t >= a + 2.95;
+    $('w3typed').textContent = sent ? '' : typed;
+    $('w3ph').style.opacity = !typed || sent ? 1 : 0;
+    $('w3caret').style.opacity = Math.floor(t * 2.2) % 2 === 0 || (t > a + .5 && t < a + 2.9) ? 1 : 0;
+    $('w3send').classList.toggle('on', !!typed && !sent);
+    // palette: opens on "/", highlight walks down, then filters to /calc
+    const pin = eOut5(prog(t, a + .7, .35)), pout = eIn(prog(t, a + 2.9, .2));
+    set($('pal'), { o: pin * (1 - pout), y: (1 - pin) * 10 });
+    $('pal').style.display = t >= a + 2.95 ? 'none' : 'block';
+    const rows = ['pr0', 'pr1', 'pr2', 'pr3', 'pr4', 'pr5'];
+    const filtering = t >= a + 2.05;
+    const hi = filtering ? 2 : clamp(Math.floor((t - (a + 1.1)) / .2), 0, 2);
+    rows.forEach((id, i) => {
+      const el = $(id), p = spring(prog(t, a + .75 + i * .06, .5));
+      const keep = !filtering || i === 2;
+      el.style.display = keep ? 'flex' : 'none';
+      set(el, { o: clamp(p * 2), x: (1 - p) * 14 });
+      el.classList.toggle('on', i === hi && t >= a + 1.1);
+    });
+    $('pal').querySelectorAll('.grp').forEach((g, i) => { g.style.display = filtering && i === 0 ? 'none' : 'block'; });
+    // local tool result card
+    const ri = spring(prog(t, a + 3.05, .7));
+    set($('tool'), { o: clamp(ri * 2), y: (1 - ri) * 18, s: lerp(.94, 1, ri) });
+    $('tool').style.display = t >= a + 2.95 ? 'block' : 'none';
+    rise($('cap4'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S6: theme cycler ---- */
+  {
+    const [a, b] = T.s6;
     const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, b - .4, .4));
     const step = .23, start = a + .55;
     const idx = clamp(Math.floor((t - start) / step), 0, 11);
@@ -544,9 +707,9 @@ function render(t) {
     rise($('cap3'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S6: feature cards ---- */
+  /* ---- S7: feature cards ---- */
   {
-    const [a, b] = T.s6;
+    const [a, b] = T.s7;
     rise($('s6h'), t, a + .05, b - .4, { dy: 30 });
     ['f1', 'f2', 'f3', 'f4'].forEach((id, i) => {
       const p = spring(prog(t, a + .35 + i * .13, .8)), o = eInOut(prog(t, b - .45, .4));
@@ -563,9 +726,9 @@ function render(t) {
     });
   }
 
-  /* ---- S7: Esc → outro ---- */
+  /* ---- S8: Esc → outro ---- */
   {
-    const [a] = T.s7;
+    const [a] = T.s8;
     const kin = spring(prog(t, a, .5)), kout = eIn(prog(t, a + .8, .3));
     set($('k3'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .4, kout), base: 'translate(-50%,-50%)' });
     press($('k3a'), t, a + .45);
