@@ -217,6 +217,9 @@ class AgyBridge:
         self._dispatching: set[str] = set()
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._lock = threading.Lock()
+        # monotonic time of the most recent agy.exe spawn; used by the hide-on-blur
+        # guard to ignore console-host focus flashes during CLI start-up.
+        self._last_spawn_at = 0.0
         self._stop_reaper = threading.Event()
         threading.Thread(target=self._reaper_loop, daemon=True, name="QuickChatReaper").start()
 
@@ -225,6 +228,11 @@ class AgyBridge:
             if self._api_busy or self._dispatching:
                 return True
             return any(sess.busy for sess in self._sessions.values())
+
+    def has_recent_spawn(self, within_seconds: float = 12.0) -> bool:
+        """True if an agy.exe process was started within the last `within_seconds`."""
+        last = self._last_spawn_at
+        return bool(last) and (time.monotonic() - last) <= within_seconds
 
     def get_child_pids(self) -> set[int]:
         with self._lock:
@@ -280,6 +288,7 @@ class AgyBridge:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
 
+        self._last_spawn_at = time.monotonic()
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,

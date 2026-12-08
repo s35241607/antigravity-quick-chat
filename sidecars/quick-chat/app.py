@@ -582,8 +582,13 @@ class QuickChatApp:
         exe_name = os.path.basename(exe_path)
         if exe_name == "agy.exe" or "\\agy\\" in exe_path or "/agy/" in exe_path:
             return True
-        if exe_name in ("conhost.exe", "openconsole.exe") and "agy.exe" in who.lower():
-            return True
+        if exe_name in ("conhost.exe", "openconsole.exe", "windowsterminal.exe"):
+            if "agy.exe" in who.lower():
+                return True
+            # Windows 11 may briefly flash a console host (Windows Terminal with a
+            # bare "Terminal" title) while agy.exe starts, before its title updates.
+            if self.bridge.has_recent_spawn(12.0):
+                return True
         return False
 
     def _hide_if_really_blurred(self, idle_ms_at_blur: int = 0, blur_at: float = 0.0) -> None:
@@ -620,6 +625,13 @@ class QuickChatApp:
         who = describe_window(fg_hwnd, fg_pid)
         if self._is_agy_related_window(fg_pid, who):
             log.info("ignored deactivate: background agy process focus bounce (pid=%s [%s])", fg_pid, who)
+            # Pull focus back so the caret isn't left on the flashing console window.
+            if self.visible:
+                force_foreground(
+                    WINDOW_TITLE,
+                    always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+                    hwnd=self._get_native_hwnd(),
+                )
             return
         if idle_ms_at_blur > 1200:
             log.info(
