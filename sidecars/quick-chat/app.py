@@ -33,6 +33,7 @@ from hotkey import (
     capture_selected_text,
     collapse_selection_to_end,
     copy_to_clipboard,
+    detect_focused_text_state,
     force_foreground,
     describe_window,
     get_foreground_info,
@@ -41,6 +42,7 @@ from hotkey import (
     get_screen_center,
     get_selection_anchor,
     get_startup_enabled,
+    has_win32_caret,
     move_window_to_active_monitor,
     paste_text_to_window,
     resize_window_centered,
@@ -201,6 +203,9 @@ class QuickChatApp:
         # so windows opened from the selection flow stay on that monitor.
         self._selection_anchor_pt: tuple[int, int] | None = None
         self._auto_selected_text: bool = False
+        # Whether the last selection sits in an editable text box (replace in place)
+        # or in read-only content such as a chat bubble / web page (show result in tooltip).
+        self._selection_in_place: bool = True
         self._inline_cancel: threading.Event | None = None
         self._active_preset_id: str = str(self.settings.get("activePresetId") or "")
         self._model_overrides: dict[str, str] = {}
@@ -233,6 +238,8 @@ class QuickChatApp:
             on_custom=self._on_tooltip_custom,
             on_dismiss=self._on_tooltip_dismiss,
             on_cancel_busy=self._on_tooltip_cancel_busy,
+            on_copy_result=copy_to_clipboard,
+            on_paste_result=self._paste_tooltip_result,
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
@@ -751,6 +758,15 @@ class QuickChatApp:
             return m_fence.group(1).strip()
         return text
 
+    def _paste_tooltip_result(self, text: str) -> None:
+        target = self._prev_hwnd
+
+        def _run() -> None:
+            ok = paste_text_to_window(target, text)
+            log.info("tooltip result pasted=%s (hwnd=%s, chars=%d)", ok, target, len(text))
+
+        threading.Thread(target=_run, daemon=True, name="TooltipPasteResult").start()
+
     def _on_tooltip_cancel_busy(self) -> None:
         if self._inline_cancel is not None:
             self._inline_cancel.set()
@@ -781,17 +797,31 @@ class QuickChatApp:
                     "若原文為繁體中文，請翻譯成自然道地的英文。"
                 )
 
-            direct_prompt = (
-                "你正在執行原地文字替換功能。"
-                "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
-                "絕對不要加上任何前言、解釋、引號、Markdown 標記、補充說明或 [MAIN]/[ITEM] 標籤。\n\n"
-                f"[動作指令]\n{action_prompt}\n\n"
-                f"[原始文字]\n{text}"
-            )
-            system_prompt = (
-                "你是專業的即時文字替換助手。一律只輸出可直接貼上替換的最終文字本體，"
-                "不加任何額外說明、標籤或格式包裝。"
-            )
+            in_place = self._selection_in_place
+
+            if in_place:
+                direct_prompt = (
+                    "你正在執行原地文字替換功能。"
+                    "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
+                    "絕對不要加上任何前言、解釋、引號、Markdown 標記、補充說明或 [MAIN]/[ITEM] 標籤。\n\n"
+                    f"[動作指令]\n{action_prompt}\n\n"
+                    f"[原始文字]\n{text}"
+                )
+                system_prompt = (
+                    "你是專業的即時文字替換助手。一律只輸出可直接貼上替換的最終文字本體，"
+                    "不加任何額外說明、標籤或格式包裝。"
+                )
+            else:
+                # Read-only selection (chat bubble, web page...): nothing to replace, so the
+                # result is shown inside the tooltip instead of pasted somewhere else.
+                direct_prompt = (
+                    "請處理下列選取文字，結果會顯示在小型浮動視窗中供使用者閱讀。"
+                    "請直接輸出結果本體，不要加任何前言、引號、Markdown 標記或 [MAIN]/[ITEM] 標籤；"
+                    "若原文只是單字或短語，可在結果後換行附上一行簡短說明。\n\n"
+                    f"[動作指令]\n{action_prompt}\n\n"
+                    f"[原始文字]\n{text}"
+                )
+                system_prompt = "你是精簡的即時文字助手，只輸出結果本體，不加多餘說明或格式包裝。"
 
             if self._inline_cancel is not None:
                 self._inline_cancel.set()
@@ -810,6 +840,10 @@ class QuickChatApp:
                 cleaned = self._extract_clean_replacement(resp_text)
                 if not cleaned:
                     self.selection_tooltip.show_error("模型未回傳可替換的文字")
+                    return
+                if not in_place:
+                    log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
+                    self.selection_tooltip.show_result(action_name, cleaned)
                     return
                 self.selection_tooltip.hide(restore_prev=False)
                 time.sleep(0.06)
@@ -878,12 +912,32 @@ class QuickChatApp:
         anchor = get_selection_anchor(self._prev_hwnd)
         anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
         self._selection_anchor_pt = anchor_pt
+        # Probe (via UI Automation) whether the selection lives in an editable box while
+        # Ctrl+C runs, before the tooltip takes focus.
+        probe = {"state": "unknown"}
+        caret = has_win32_caret(self._prev_hwnd)
+
+        def _probe() -> None:
+            probe["state"] = detect_focused_text_state(0.6)
+
+        probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
+        probe_thread.start()
         captured = capture_selected_text(restore_previous=True, fallback_to_start=True)
         if isinstance(captured, tuple):
             text, auto_selected = captured
         else:
             text, auto_selected = captured, False
         self._auto_selected_text = auto_selected
+        probe_thread.join(0.7)
+        state = probe["state"]
+        self._selection_in_place = bool(
+            auto_selected or state == "editable" or (state == "unknown" and caret)
+        )
+        log.info(
+            "selection target: state=%s caret=%s auto=%s -> %s",
+            state, caret, auto_selected,
+            "replace in place" if self._selection_in_place else "show in tooltip",
+        )
         mode = self.settings.get("selectionActionMode", "tooltip")
 
         if mode == "tooltip" and text:
@@ -1055,6 +1109,13 @@ class QuickChatApp:
             )
             self.hotkeys.start()
             log.info("hotkey statuses: %s", self.hotkeys.statuses)
+            # Load the UI Automation assemblies once (~1s cold) so the selection probe stays
+            # within its short timeout on the first hotkey press. Must run only after
+            # pywebview has initialised pythonnet: importing `clr` concurrently with
+            # webview start-up leaves a half-initialised module and crashes the sidecar.
+            threading.Thread(
+                target=detect_focused_text_state, args=(5.0,), daemon=True, name="UiaWarmup"
+            ).start()
             self.show_signal.start()
             self._start_tray()
             hwnd = self._get_native_hwnd()

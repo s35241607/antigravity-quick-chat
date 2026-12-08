@@ -63,29 +63,18 @@ DEFAULT_WEB_SHORTCUTS: list[dict[str, Any]] = [
 
 DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
     {
-        "id": "act-zh2en",
-        "name": "中翻英",
-        "description": "翻成自然道地的英文（支援發音與獨立複製）",
+        "id": "act-translate",
+        "name": "翻譯",
+        "description": "自動判斷語言：中文翻英文，其他語言翻成繁體中文",
         "icon": "languages",
         "presetId": "translate",
         "outputMode": "replace",
         "prompt": (
-            "請將以下內容翻譯成自然道地的英文。"
-            "若是單字或短片語，請使用 [ITEM lang=en-US]...[/ITEM] — 說明；"
-            "若是完整句子或段落，請使用 [MAIN lang=en-US]...[/MAIN] 輸出主要譯文，可選附 [ALT lang=en-US]...[/ALT]。"
-        ),
-    },
-    {
-        "id": "act-en2zh",
-        "name": "英翻中",
-        "description": "翻成自然流暢的繁體中文（台灣用語）",
-        "icon": "languages",
-        "presetId": "translate",
-        "outputMode": "replace",
-        "prompt": (
-            "請將以下內容翻譯成自然流暢的繁體中文（台灣用語）。"
-            "若是單字或短片語，請使用 [ITEM lang=zh-TW]...[/ITEM] — 說明；"
-            "若是完整句子或段落，請使用 [MAIN lang=zh-TW]...[/MAIN] 輸出主要譯文，不要加上多餘前言。"
+            "請自動判斷原文語言並翻譯：若原文主要為中文，翻譯成自然道地的英文；"
+            "若為其他語言，翻譯成自然流暢的繁體中文（台灣用語）。"
+            "若是單字或短片語，請使用 [ITEM lang=譯文語言]...[/ITEM] — 說明；"
+            "若是完整句子或段落，請使用 [MAIN lang=譯文語言]...[/MAIN] 輸出主要譯文"
+            "（lang 為 en-US 或 zh-TW），不要加上多餘前言。"
         ),
     },
     {
@@ -133,15 +122,6 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
         "prompt": (
             "請用繁體中文簡潔解釋以下程式碼、指令或錯誤訊息的意義與原因；若是錯誤或問題，請直接提供具體修正建議與範例。"
         ),
-    },
-    {
-        "id": "act-auto-translate",
-        "name": "智慧雙向翻譯",
-        "description": "自動判斷語言並執行雙向翻譯",
-        "icon": "sparkles",
-        "presetId": "translate",
-        "outputMode": "replace",
-        "prompt": "",
     },
 ]
 
@@ -296,9 +276,54 @@ def _sanitize_web_shortcuts(items: Any) -> list[dict[str, Any]]:
     return cleaned
 
 
+# Pre-merge defaults: 中翻英 / 英翻中 / 智慧雙向翻譯 were folded into one "翻譯" action.
+_LEGACY_TRANSLATE_PROMPTS: dict[str, str] = {
+    "act-zh2en": (
+        "請將以下內容翻譯成自然道地的英文。"
+        "若是單字或短片語，請使用 [ITEM lang=en-US]...[/ITEM] — 說明；"
+        "若是完整句子或段落，請使用 [MAIN lang=en-US]...[/MAIN] 輸出主要譯文，可選附 [ALT lang=en-US]...[/ALT]。"
+    ),
+    "act-en2zh": (
+        "請將以下內容翻譯成自然流暢的繁體中文（台灣用語）。"
+        "若是單字或短片語，請使用 [ITEM lang=zh-TW]...[/ITEM] — 說明；"
+        "若是完整句子或段落，請使用 [MAIN lang=zh-TW]...[/MAIN] 輸出主要譯文，不要加上多餘前言。"
+    ),
+    "act-auto-translate": "",
+}
+
+
+def _merge_legacy_translate_actions(items: list[Any]) -> list[Any]:
+    """Replace the old unmodified 中翻英 / 英翻中 / 智慧雙向翻譯 trio with the single
+    bidirectional "翻譯" action, keeping the slot of the first one. Actions whose
+    prompt the user customized are left alone."""
+    if any(isinstance(it, dict) and it.get("id") == "act-translate" for it in items):
+        return items
+    legacy_idx = [
+        i
+        for i, it in enumerate(items)
+        if isinstance(it, dict)
+        and it.get("id") in _LEGACY_TRANSLATE_PROMPTS
+        and str(it.get("prompt") or "").strip() == _LEGACY_TRANSLATE_PROMPTS[str(it.get("id"))]
+    ]
+    if len(legacy_idx) < 2:
+        return items
+    merged = copy.deepcopy(next(a for a in DEFAULT_SELECTION_ACTIONS if a["id"] == "act-translate"))
+    first = items[legacy_idx[0]]
+    if str(first.get("outputMode") or "") in ("replace", "chat"):
+        merged["outputMode"] = first["outputMode"]
+    out: list[Any] = []
+    for i, it in enumerate(items):
+        if i == legacy_idx[0]:
+            out.append(merged)
+        elif i not in legacy_idx:
+            out.append(it)
+    return out
+
+
 def _sanitize_selection_actions(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
+    items = _merge_legacy_translate_actions(items)
     chat_default_ids = {"act-summarize", "act-explain-code"}
     cleaned: list[dict[str, Any]] = []
     for idx, item in enumerate(items):

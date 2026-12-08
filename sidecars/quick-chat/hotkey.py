@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import logging
 import os
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Callable
+
+log = logging.getLogger("quick-chat")
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -905,6 +908,83 @@ def get_selection_anchor(fg_hwnd: int = 0) -> dict[str, int]:
         "workBottom": work_bottom,
         "dpi": dpi,
     }
+
+
+def has_win32_caret(fg_hwnd: int) -> bool:
+    """True when the window's GUI thread owns a real Win32 caret (Notepad, Office,
+    WinForms/WPF edits) — a strong hint that keyboard focus sits in editable text."""
+    if not fg_hwnd or not user32.IsWindow(wintypes.HWND(fg_hwnd)):
+        return False
+    try:
+        fg_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(fg_hwnd), None) or 0)
+        if not fg_tid:
+            return False
+        gti = GUITHREADINFO()
+        gti.cbSize = ctypes.sizeof(GUITHREADINFO)
+        if not user32.GetGUIThreadInfo(fg_tid, ctypes.byref(gti)):
+            return False
+        rc = gti.rcCaret
+        return bool(gti.hwndCaret) and (rc.right > rc.left or rc.bottom > rc.top)
+    except Exception:
+        return False
+
+
+def _uia_focus_state() -> str:
+    import clr  # type: ignore
+
+    clr.AddReference("UIAutomationClient, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
+    clr.AddReference("UIAutomationTypes, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
+    from System.Windows.Automation import (  # type: ignore
+        AutomationElement,
+        ControlType,
+        TextPattern,
+        ValuePattern,
+    )
+
+    el = AutomationElement.FocusedElement
+    if el is None:
+        return "unknown"
+
+    editable = False
+    has_value, vp = el.TryGetCurrentPattern(ValuePattern.Pattern, None)
+    if has_value and vp is not None:
+        editable = not bool(vp.Current.IsReadOnly)
+    elif el.Current.ControlType == ControlType.Edit:
+        editable = True
+    if not editable:
+        return "readonly"
+
+    has_text, tp = el.TryGetCurrentPattern(TextPattern.Pattern, None)
+    if has_text and tp is not None:
+        try:
+            ranges = tp.GetSelection()
+            selected = "".join(str(r.GetText(-1) or "") for r in ranges) if ranges else ""
+            return "editable" if selected.strip() else "edit-no-selection"
+        except Exception:
+            pass
+    return "editable"
+
+
+def detect_focused_text_state(timeout_s: float = 0.6) -> str:
+    """Classify where the current selection lives, via UI Automation on the focused element:
+    - "editable": focus is an editable text control that holds the selection
+    - "edit-no-selection": focus is editable but holds no selection (selection is elsewhere,
+      e.g. a chat bubble while the input box keeps keyboard focus)
+    - "readonly": focus is read-only content (web page text, document viewer, label)
+    - "unknown": UIA unavailable or timed out
+    Must run before anything steals focus (e.g. the floating tooltip)."""
+    result = ["unknown"]
+
+    def _probe() -> None:
+        try:
+            result[0] = _uia_focus_state()
+        except Exception as exc:
+            log.debug("UIA focus probe failed: %s", exc)
+
+    t = threading.Thread(target=_probe, daemon=True, name="UiaFocusProbe")
+    t.start()
+    t.join(timeout_s)
+    return result[0]
 
 
 def resize_window_centered(

@@ -756,6 +756,12 @@ function handleFileInputChange(e: Event) {
   input.value = ''
 }
 
+// Only external file drags show the "drop image" overlay; in-app drags (e.g.
+// reordering selection-action chips in Settings) must not trigger it.
+function handleDragOver(e: DragEvent) {
+  isDraggingFile.value = Array.from(e.dataTransfer?.types || []).includes('Files')
+}
+
 function handleDrop(e: DragEvent) {
   isDraggingFile.value = false
   const files = e.dataTransfer?.files
@@ -1650,7 +1656,7 @@ onUnmounted(() => {
   <div
     class="shell"
     :class="{ dragging: isDraggingFile }"
-    @dragover.prevent="isDraggingFile = true"
+    @dragover.prevent="handleDragOver"
     @dragleave.self="isDraggingFile = false"
     @drop.prevent="handleDrop"
   >

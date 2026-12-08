@@ -16,8 +16,6 @@ import {
   RotateCcw,
   Globe,
   Sparkles,
-  ChevronLeft,
-  ChevronRight,
   ChevronDown,
   ExternalLink,
   MessageSquare,
@@ -187,10 +185,6 @@ const selectedShortcutPreview = computed(() => {
 
 const selectedAction = computed<SelectionAction | undefined>(() =>
   draft.value.selectionActions.find((a) => a.id === selectedActionId.value)
-)
-
-const selectedActionIndex = computed(() =>
-  draft.value.selectionActions.findIndex((a) => a.id === selectedActionId.value)
 )
 
 const selectedPlugin = computed<CustomSlashPlugin | undefined>(() =>
@@ -415,12 +409,49 @@ function deleteSelectionAction(id: string) {
   selectedActionId.value = draft.value.selectionActions[Math.max(0, idx - 1)]?.id || ''
 }
 
-function moveSelectionAction(id: string, delta: -1 | 1) {
-  const idx = draft.value.selectionActions.findIndex((a) => a.id === id)
-  const target = idx + delta
-  if (idx === -1 || target < 0 || target >= draft.value.selectionActions.length) return
-  const [moved] = draft.value.selectionActions.splice(idx, 1)
-  draft.value.selectionActions.splice(target, 0, moved)
+// Drag-to-reorder for selection action chips (order = 1-9 quick keys).
+const dragActionId = ref<string | null>(null)
+const dropTarget = ref<{ id: string; before: boolean } | null>(null)
+
+function onActionDragStart(e: DragEvent, id: string) {
+  dragActionId.value = id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', id)
+  }
+}
+
+function onActionDragOver(e: DragEvent, id: string) {
+  if (!dragActionId.value) return
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  if (id === dragActionId.value) {
+    dropTarget.value = null
+    return
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  dropTarget.value = { id, before: e.clientX < rect.left + rect.width / 2 }
+}
+
+function onActionDrop() {
+  const fromId = dragActionId.value
+  const target = dropTarget.value
+  endActionDrag()
+  if (!fromId || !target) return
+  const list = draft.value.selectionActions
+  const from = list.findIndex((a) => a.id === fromId)
+  if (from === -1) return
+  const [moved] = list.splice(from, 1)
+  const to = list.findIndex((a) => a.id === target.id)
+  if (to === -1) {
+    list.splice(from, 0, moved)
+    return
+  }
+  list.splice(target.before ? to : to + 1, 0, moved)
+}
+
+function endActionDrag() {
+  dragActionId.value = null
+  dropTarget.value = null
 }
 
 function handleSave() {
@@ -1142,22 +1173,48 @@ function handleSave() {
               </button>
             </div>
 
-            <div class="chip-bar">
-              <button
+            <div class="chip-bar" @dragend="endActionDrag">
+              <div
                 v-for="(act, idx) in draft.selectionActions"
                 :key="act.id"
-                type="button"
-                class="entity-chip"
-                :class="{ active: act.id === selectedActionId }"
-                @click="selectedActionId = act.id"
+                class="chip-wrap"
+                :class="{
+                  dragging: dragActionId === act.id,
+                  'drop-before': dropTarget?.id === act.id && dropTarget.before,
+                  'drop-after': dropTarget?.id === act.id && !dropTarget.before,
+                }"
+                draggable="true"
+                title="拖曳可調整順序（對應快捷數字鍵）"
+                @dragstart="onActionDragStart($event, act.id)"
+                @dragover.prevent="onActionDragOver($event, act.id)"
+                @drop.prevent="onActionDrop"
               >
-                <span class="act-idx">{{ idx + 1 }}</span>
-                <span>{{ act.name || '未命名' }}</span>
-              </button>
+                <button
+                  type="button"
+                  class="entity-chip draggable"
+                  :class="{ active: act.id === selectedActionId }"
+                  @click="selectedActionId = act.id"
+                >
+                  <span class="act-idx">{{ idx + 1 }}</span>
+                  <span>{{ act.name || '未命名' }}</span>
+                </button>
+                <button
+                  v-if="draft.selectionActions.length > 1"
+                  type="button"
+                  class="chip-remove"
+                  :title="`刪除「${act.name || '未命名'}」`"
+                  :aria-label="`刪除「${act.name || '未命名'}」`"
+                  draggable="false"
+                  @click.stop="deleteSelectionAction(act.id)"
+                >
+                  <X :size="10" />
+                </button>
+              </div>
               <button type="button" class="entity-chip add" @click="addSelectionAction">
                 <Plus :size="12" />
                 <span>新增動作</span>
               </button>
+              <span class="chip-hint">拖曳標籤可排序</span>
             </div>
 
             <div v-if="selectedAction" class="editor-stack">
@@ -1207,39 +1264,6 @@ function handleSave() {
                 />
               </label>
 
-              <div class="editor-footer split">
-                <div class="order-btns">
-                  <button
-                    type="button"
-                    class="order-btn"
-                    :disabled="selectedActionIndex <= 0"
-                    title="往前移（調整快捷數字鍵順序）"
-                    @click="moveSelectionAction(selectedAction.id, -1)"
-                  >
-                    <ChevronLeft :size="13" />
-                    <span>往前移</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="order-btn"
-                    :disabled="selectedActionIndex >= draft.selectionActions.length - 1"
-                    title="往後移（調整快捷數字鍵順序）"
-                    @click="moveSelectionAction(selectedAction.id, 1)"
-                  >
-                    <span>往後移</span>
-                    <ChevronRight :size="13" />
-                  </button>
-                </div>
-                <button
-                  v-if="draft.selectionActions.length > 1"
-                  type="button"
-                  class="delete-btn"
-                  @click="deleteSelectionAction(selectedAction.id)"
-                >
-                  <Trash2 :size="12" />
-                  <span>刪除此動作</span>
-                </button>
-              </div>
             </div>
           </div>
 
@@ -2225,36 +2249,77 @@ function handleSave() {
   padding-top: 2px;
 }
 
-.editor-footer.split {
-  justify-content: space-between;
-}
-
-.order-btns {
+/* Draggable selection-action chips */
+.chip-wrap {
+  position: relative;
   display: inline-flex;
-  gap: 6px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  transition: opacity 0.12s ease, box-shadow 0.12s ease;
 }
 
-.order-btn {
+.chip-wrap.dragging {
+  opacity: 0.4;
+}
+
+.chip-wrap.drop-before {
+  box-shadow: -3px 0 0 0 var(--skin-accent);
+}
+
+.chip-wrap.drop-after {
+  box-shadow: 3px 0 0 0 var(--skin-accent);
+}
+
+.entity-chip.draggable {
+  cursor: grab;
+}
+
+.entity-chip.draggable:active {
+  cursor: grabbing;
+}
+
+.chip-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 5px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 11.5px;
+  justify-content: center;
+  padding: 0;
   cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.12s ease, transform 0.12s ease, color 0.12s ease;
 }
 
-.order-btn:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.chip-wrap:hover .chip-remove,
+.chip-remove:focus-visible {
+  opacity: 1;
+  transform: scale(1);
 }
 
-.order-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
+.chip-remove:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.chip-wrap.dragging .chip-remove {
+  display: none;
+}
+
+.chip-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .delete-btn {

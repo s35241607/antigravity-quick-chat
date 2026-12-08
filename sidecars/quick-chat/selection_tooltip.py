@@ -169,16 +169,23 @@ class FloatingSelectionTooltip:
         on_custom: Callable[[str], None],
         on_dismiss: Callable[[bool], None],
         on_cancel_busy: Callable[[], None] | None = None,
+        on_copy_result: Callable[[str], None] | None = None,
+        on_paste_result: Callable[[str], None] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
         self._on_select_action = on_select_action
         self._on_custom = on_custom
         self._on_dismiss = on_dismiss
         self._on_cancel_busy = on_cancel_busy
+        self._on_copy_result = on_copy_result
+        self._on_paste_result = on_paste_result
+        self._result_text: str = ""
+        self._result_box: Any = None
+        self._result_font: Any = None
         self._form: Any = None
         self._timer: Any = None
         self._handlers: tuple[Any, ...] = ()
-        self._mode: str = "actions"  # "actions" | "busy" | "error"
+        self._mode: str = "actions"  # "actions" | "busy" | "error" | "result"
         self._status_text: str = ""
         self._anim_step: int = 0
         self._items: list[dict[str, Any]] = []
@@ -254,6 +261,25 @@ class FloatingSelectionTooltip:
                 _ui_err()
         except Exception:
             pass
+
+    def show_result(self, title: str, result: str) -> None:
+        """Show an AI result (e.g. translation of read-only text) inside the tooltip,
+        with Copy / Paste / Close buttons, instead of replacing the selection."""
+        host = self._get_host_form()
+        if host is None:
+            return
+        try:
+            from System import Action  # type: ignore
+
+            def _ui_result() -> None:
+                self._show_result_on_ui_thread(title, result)
+
+            if host.InvokeRequired:
+                host.BeginInvoke(Action(_ui_result))
+            else:
+                _ui_result()
+        except Exception:
+            log.exception("FloatingSelectionTooltip.show_result failed")
 
     def hide(self, restore_prev: bool = False) -> None:
         host = self._get_host_form()
@@ -435,6 +461,17 @@ class FloatingSelectionTooltip:
         form.KeyDown += _on_key_down
         form.Deactivate += _on_deactivate
 
+        box = WF.TextBox()
+        box.Multiline = True
+        box.ReadOnly = True
+        box.WordWrap = True
+        box.BorderStyle = getattr(WF.BorderStyle, "None")
+        box.ScrollBars = getattr(WF.ScrollBars, "None")
+        box.TabStop = False
+        box.Visible = False
+        form.Controls.Add(box)
+        self._result_box = box
+
         self._handlers = (
             _on_paint,
             _on_mouse_move,
@@ -462,6 +499,19 @@ class FloatingSelectionTooltip:
             return
         if kind == "close":
             self._hide_on_ui_thread(restore_prev=True)
+            return
+        if kind == "copy":
+            if self._on_copy_result:
+                self._on_copy_result(self._result_text)
+            item["label"] = "已複製"
+            if self._form is not None and not self._form.IsDisposed:
+                self._form.Invalidate()
+            return
+        if kind == "paste":
+            result = self._result_text
+            self._hide_on_ui_thread(restore_prev=False)
+            if self._on_paste_result:
+                self._on_paste_result(result)
             return
         if kind == "custom":
             self._hide_on_ui_thread(restore_prev=False)
@@ -572,10 +622,16 @@ class FloatingSelectionTooltip:
         except Exception:
             pass
 
+    def _set_result_box_visible(self, visible: bool) -> None:
+        box = self._result_box
+        if box is not None and not box.IsDisposed:
+            box.Visible = visible
+
     def _show_status_on_ui_thread(self, mode: str, text: str) -> None:
         import System.Drawing as Drawing  # type: ignore
 
         self._ensure_form()
+        self._set_result_box_visible(False)
         self._mode = mode
         self._status_text = text
         self._anim_step = 0
@@ -629,6 +685,102 @@ class FloatingSelectionTooltip:
             self._stop_timer()
         self._position_and_show(total_w, total_h)
 
+    def _show_result_on_ui_thread(self, title: str, result: str) -> None:
+        import System.Drawing as Drawing  # type: ignore
+        import System.Windows.Forms as WF  # type: ignore
+
+        self._stop_timer()
+        self._ensure_form()
+        self._mode = "result"
+        self._status_text = title
+        self._result_text = result
+        scale = self._dpi_scale
+
+        def sc(v: float) -> int:
+            return max(1, int(round(v * scale)))
+
+        work_left = int(self._anchor.get("workLeft", 0))
+        work_top = int(self._anchor.get("workTop", 0))
+        work_right = int(self._anchor.get("workRight", 1920))
+        work_bottom = int(self._anchor.get("workBottom", 1080))
+
+        pad = sc(8)
+        gap = sc(6)
+        btn_h = sc(28)
+        body_pad = sc(9)
+        min_w = sc(300)
+        max_w = min(sc(460), (work_right - work_left) - sc(24))
+        max_body_h = max(sc(80), min(sc(320), int((work_bottom - work_top) * 0.5)))
+
+        font_label, font_num, font_close = self._make_fonts()
+        bmp_tmp = Drawing.Bitmap(1, 1)
+        g = Drawing.Graphics.FromImage(bmp_tmp)
+        try:
+            title_w = self._measure_text(g, title, font_label) + sc(22)
+            copy_w = self._measure_text(g, "已複製", font_label) + sc(20)
+            paste_w = self._measure_text(g, "貼上", font_label) + sc(20)
+            close_w = sc(26)
+            header_w = pad + title_w + gap + copy_w + gap + paste_w + gap + close_w + pad
+            one_line_w = self._measure_text(g, result.replace("\n", " "), font_label)
+            total_w = max(min_w, min(max_w, max(header_w, one_line_w + 2 * (pad + body_pad))))
+            inner_w = total_w - 2 * (pad + body_pad)
+            flags = (
+                WF.TextFormatFlags.WordBreak
+                | WF.TextFormatFlags.TextBoxControl
+                | WF.TextFormatFlags.NoPrefix
+            )
+            text_sz = WF.TextRenderer.MeasureText(g, result, font_label, Drawing.Size(int(inner_w), 100000), flags)
+            text_h = int(text_sz.Height) + sc(4)
+        finally:
+            g.Dispose()
+            bmp_tmp.Dispose()
+            font_num.Dispose()
+            font_close.Dispose()
+
+        overflow = text_h > max_body_h
+        body_h = min(text_h, max_body_h)
+        header_y = pad
+        body_y = header_y + btn_h + gap
+        total_h = body_y + body_h + 2 * body_pad + pad
+
+        right = total_w - pad
+        close_x = right - close_w
+        paste_x = close_x - gap - paste_w
+        copy_x = paste_x - gap - copy_w
+        self._rects = [
+            (pad, header_y, max(sc(40), copy_x - gap - pad), btn_h, {"kind": "status", "label": title, "clickable": False}),
+            (copy_x, header_y, copy_w, btn_h, {"kind": "copy", "label": "複製", "clickable": True}),
+            (paste_x, header_y, paste_w, btn_h, {"kind": "paste", "label": "貼上", "clickable": True}),
+            (close_x, header_y, close_w, btn_h, {"kind": "close", "label": "×", "clickable": True}),
+            (pad, body_y, total_w - 2 * pad, body_h + 2 * body_pad, {"kind": "body", "label": "", "clickable": False}),
+        ]
+        self._hover_idx = -1
+
+        box = self._result_box
+        if box is not None and not box.IsDisposed:
+            pal = self._palette
+            old_font = self._result_font
+            box.Font = font_label
+            self._result_font = font_label
+            if old_font is not None:
+                try:
+                    old_font.Dispose()
+                except Exception:
+                    pass
+            box.BackColor = Drawing.ColorTranslator.FromHtml(pal["elevated"])
+            box.ForeColor = Drawing.ColorTranslator.FromHtml(pal["text"])
+            box.ScrollBars = WF.ScrollBars.Vertical if overflow else getattr(WF.ScrollBars, "None")
+            box.Text = result.replace("\r\n", "\n").replace("\n", "\r\n")
+            box.Location = Drawing.Point(int(pad + body_pad), int(body_y + body_pad))
+            box.Size = Drawing.Size(int(total_w - 2 * (pad + body_pad)), int(body_h))
+            box.SelectionStart = 0
+            box.SelectionLength = 0
+            box.Visible = True
+        else:
+            font_label.Dispose()
+
+        self._position_and_show(int(total_w), int(total_h))
+
     def _show_on_ui_thread(
         self,
         text: str,
@@ -641,6 +793,7 @@ class FloatingSelectionTooltip:
 
         self._stop_timer()
         self._ensure_form()
+        self._set_result_box_visible(False)
         self._mode = "actions"
         self._text = text
         self._anchor = dict(anchor)
@@ -803,6 +956,17 @@ class FloatingSelectionTooltip:
                     )
                     continue
 
+                if kind == "body":
+                    bpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
+                    br_body = Drawing.SolidBrush(c_elev)
+                    g.FillPath(br_body, bpath)
+                    br_body.Dispose()
+                    pen_body = Drawing.Pen(c_border, float(max(1.0, sc(1.0))))
+                    g.DrawPath(pen_body, bpath)
+                    pen_body.Dispose()
+                    bpath.Dispose()
+                    continue
+
                 if kind == "close":
                     fill_col = c_hover if hovered else c_bg
                     txt_col = c_text if hovered else c_muted
@@ -818,7 +982,7 @@ class FloatingSelectionTooltip:
                 g.FillPath(brush_fill, path)
                 brush_fill.Dispose()
 
-                if kind in ("action", "cancel") or hovered:
+                if kind in ("action", "cancel", "copy", "paste") or hovered:
                     pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
                     g.DrawPath(pen_btn, path)
                     pen_btn.Dispose()
