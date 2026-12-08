@@ -41,6 +41,7 @@ from hotkey import (
     get_screen_center,
     get_selection_anchor,
     get_startup_enabled,
+    move_window_to_active_monitor,
     paste_text_to_window,
     resize_window_centered,
     set_app_user_model_id,
@@ -196,6 +197,9 @@ class QuickChatApp:
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
         self._prev_hwnd: int = 0
+        # Screen point of the last selection hotkey (caret / focused box / cursor),
+        # so windows opened from the selection flow stay on that monitor.
+        self._selection_anchor_pt: tuple[int, int] | None = None
         self._auto_selected_text: bool = False
         self._inline_cancel: threading.Event | None = None
         self._active_preset_id: str = str(self.settings.get("activePresetId") or "")
@@ -642,7 +646,13 @@ class QuickChatApp:
         log.info("hide on blur (idle %sms) -> pid=%s [%s]", idle_ms_at_blur, fg_pid, who)
         self.hide_window()
 
-    def show_window(self, record_previous: bool = True) -> None:
+    def show_window(
+        self,
+        record_previous: bool = True,
+        anchor_point: tuple[int, int] | None = None,
+    ) -> None:
+        """Show the main window on the monitor the user is working on: the one
+        containing `anchor_point` (selection caret) or, by default, the mouse cursor."""
         hwnd = 0
         if record_previous:
             own_hwnd = self._get_native_hwnd()
@@ -654,6 +664,8 @@ class QuickChatApp:
                 return
             try:
                 hwnd = self._get_native_hwnd()
+                if not self.visible and move_window_to_active_monitor(hwnd, anchor_point):
+                    log.info("moved window to active monitor (anchor=%s)", anchor_point)
                 self._last_shown_at = time.monotonic()
                 self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)
@@ -822,7 +834,7 @@ class QuickChatApp:
 
         def _run() -> None:
             self._suppress_blur(2.5)
-            self.show_window(record_previous=False)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
             self._emit_action_to_js(
                 {
                     "type": "runSelectionAction",
@@ -838,7 +850,7 @@ class QuickChatApp:
         self._auto_selected_text = False
         def _run() -> None:
             self._suppress_blur(2.5)
-            self.show_window(record_previous=False)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
             self._emit_action_to_js(
                 {
                     "type": "selectionAction",
@@ -864,6 +876,8 @@ class QuickChatApp:
         if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
             self._prev_hwnd = fg_hwnd
         anchor = get_selection_anchor(self._prev_hwnd)
+        anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+        self._selection_anchor_pt = anchor_pt
         captured = capture_selected_text(restore_previous=True, fallback_to_start=True)
         if isinstance(captured, tuple):
             text, auto_selected = captured
@@ -883,7 +897,10 @@ class QuickChatApp:
             if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
                 return
 
-        self.show_window(record_previous=False)
+        if not text:
+            # e.g. elevated (UIPI-blocked) target or a control that can't copy.
+            log.info("selection capture empty; opening window on the source monitor")
+        self.show_window(record_previous=False, anchor_point=anchor_pt)
         if mode == "direct-translate":
             self._emit_action_to_js({"type": "translateSelection", "text": text})
         else:

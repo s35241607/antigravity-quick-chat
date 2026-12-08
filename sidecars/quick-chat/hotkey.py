@@ -725,12 +725,85 @@ class ShowSignalListener:
             self._handle = None
 
 
-def get_screen_center(width: int, height: int) -> tuple[int, int]:
-    sw = int(user32.GetSystemMetrics(0))
-    sh = int(user32.GetSystemMetrics(1))
-    x = max(20, (sw - width) // 2)
-    y = max(20, int((sh - height) * 0.36))
+def _monitor_work_area(hmon: int) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of a monitor's work area; primary screen on failure."""
+    if hmon:
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return (
+                int(mi.rcWork.left),
+                int(mi.rcWork.top),
+                int(mi.rcWork.right),
+                int(mi.rcWork.bottom),
+            )
+    return 0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+
+
+def get_cursor_point() -> tuple[int, int] | None:
+    pt = wintypes.POINT(0, 0)
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return None
+
+
+def _monitor_from_point(point: tuple[int, int] | None) -> int:
+    if point is None:
+        point = get_cursor_point()
+    if point is None:
+        return 0
+    return int(user32.MonitorFromPoint(wintypes.POINT(point[0], point[1]), MONITOR_DEFAULTTONEAREST) or 0)
+
+
+def _centered_in_work_area(
+    work: tuple[int, int, int, int], width: int, height: int
+) -> tuple[int, int, int, int]:
+    """Top-left (x, y) plus clamped (w, h) placing a window near the upper-center of `work`."""
+    left, top, right, bottom = work
+    w = max(1, min(width, right - left))
+    h = max(1, min(height, bottom - top))
+    x = left + max(0, (right - left - w) // 2)
+    y = top + max(0, int((bottom - top - h) * 0.36))
+    return x, y, w, h
+
+
+def get_screen_center(
+    width: int, height: int, point: tuple[int, int] | None = None
+) -> tuple[int, int]:
+    """Top-left position centering a window on the monitor containing `point`
+    (default: the mouse cursor), so the window follows the active screen."""
+    work = _monitor_work_area(_monitor_from_point(point))
+    x, y, _w, _h = _centered_in_work_area(work, width, height)
     return x, y
+
+
+def move_window_to_active_monitor(hwnd: int, point: tuple[int, int] | None = None) -> bool:
+    """If `hwnd` sits on a different monitor than `point` (default: mouse cursor),
+    re-center it on that monitor's work area. A window already on the target monitor
+    keeps its user-chosen position. Returns True when the window was moved."""
+    if not hwnd:
+        return False
+    try:
+        target = _monitor_from_point(point)
+        if not target:
+            return False
+        current = int(user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST) or 0)
+        if current == target:
+            return False
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+            return False
+        x, y, w, h = _centered_in_work_area(
+            _monitor_work_area(target), rect.right - rect.left, rect.bottom - rect.top
+        )
+        return bool(
+            user32.SetWindowPos(
+                wintypes.HWND(hwnd), 0, int(x), int(y), int(w), int(h),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        )
+    except Exception:
+        return False
 
 
 def get_window_dpi(hwnd: int) -> int:
