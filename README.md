@@ -42,18 +42,19 @@ https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
   - 在游標 / 文字框旁彈出迷你工具列，按 **`1` ~ `9`** 或點擊執行動作；內建**翻譯**（自動判斷：中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可「自訂…」臨時下指令。
   - **自動判斷選取位置**：在可編輯的輸入框內直接**原地替換**原文；選取的是網頁、文件或聊天泡泡等唯讀文字時，結果改顯示在**懸浮窗卡片**中，可一鍵**複製**或**貼上**，不會誤貼到別處。
   - 未框選文字時自動擷取游標到輸入框開頭的內容；動作可在設定中自由新增、**拖曳排序**（對應數字鍵）與刪除，並分別指定「原地替換」或「在主視窗顯示」。
+  - 三種觸發模式可切換：**浮動工具列**（預設）、**視窗內動作列**（喚出主視窗並顯示反白預覽與 `1`~`9` 快速鈕），或**直接自動翻譯**（不挑動作，反白後直接送進翻譯分頁）。
 - **`/` 指令面板：快捷網址＋離線工具**：
   - **快捷網址**：輸入 `/g 關鍵字`、`/gh`、`/jira 123` 等關鍵字直接開啟搜尋或內部系統，支援 `{q}` / `{raw}` 網址樣板與正規表示式自動偵測（例如貼上單號自動建議開啟）。
-  - **15 種零額度離線工具**：`/calc` 計算機、`/ts` 時間戳、`/jwt` 解碼、`/json` 美化轉 TypeScript、`/b64`、`/url`、`/color`、`/case`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count` 等，全程在本機運算、不發出任何網路請求，貼上 JWT / JSON 也會自動辨識。
+  - **15 種零額度離線工具**：`/calc` 計算機、`/ts` 時間戳、`/jwt` 解碼、`/json` 美化轉 TypeScript、`/b64`、`/url`、`/color`、`/case`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count` 等，全程在本機運算、不發出任何網路請求，貼上 JWT / JSON 也會自動辨識；不需要的工具可在「工具與擴充」中個別停用。
   - **擴充外掛（Slash Plugins）**：可在設定中以 GUI 建立 Prompt / 文字片段外掛，或把 `.py` / `.json` 外掛放進外掛資料夾自動載入。
 - **零本機 Port、免另開後端**：Vue 3 前端打包成單檔 HTML 直接嵌入 Windows 原生 Edge WebView2（`pywebview`），無 FastAPI / 無 TCP Port，待機 CPU 近乎 0%。
 - **沿用 Antigravity 帳號額度 ＋ 即時額度監控**：透過官方 `agy` CLI 常駐串流（`stream-json`）並內建背景預熱快取，頂部直接顯示 **5 小時額度**與**每週額度**剩餘比例（也支援選填 Gemini API Key 啟用 0.5 秒極速純聊模式）。
 - **翻譯專屬互動卡片 ＋ 微軟自然語音（TTS）**：
   - 查**單字 / 片語**時每個譯詞獨立成列，各自具備 **🔊 自然人聲朗讀**、**`0.75x` 慢速發音**與 **📋 獨立複製**，支援單字查詢自動發音。
-  - 翻**整段句子**時譯文與「補充說明」分離，一鍵複製純淨整段譯文不混入多餘雜訊。
+  - 翻**整段句子**時譯文與「補充說明」分離，一鍵複製純淨整段譯文不混入多餘雜訊，或按 **「貼回原視窗」**（`Ctrl + Shift + V`）直接貼回剛才操作的軟體。
 - **多主題角色切換（Presets）**：內建 **翻譯**、**閒聊**、**程式快問**，`Ctrl + 1~9` 秒切，並可在設定自由新增、編輯各自專屬的 System Prompt、向量圖示與模型。
 - **12 套精選暗色 / 亮色風格（點擊即時預覽）**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘，同步聯動 Windows 11 原生圓角與邊框色。
-- **介面縮放 70%–150%**：`Ctrl + +` / `Ctrl + -` / `Ctrl + 0` 即時縮放，視窗大小可選擇等比跟著縮放，高 DPI 螢幕也清晰。
+- **介面縮放 70%–150%**：頂部縮放鈕、`Ctrl + +` / `Ctrl + -` / `Ctrl + 0` 或 `Ctrl + 滾輪` 即時縮放，視窗大小可選擇等比跟著縮放，高 DPI 螢幕也清晰。
 - **支援 `Ctrl + V` 貼上截圖提問**：直接貼上報錯截圖或英文圖片辨識翻譯，清空時自動刪除暫存圖檔。
 - **自動收合與資源回收**：取消置頂時點視窗外自動隱藏（Hide on Blur），並會忽略背景 `agy` 啟動時終端機視窗閃現等誤觸，不會莫名收起；背景閒置超過設定時間自動回收 `agy` 程序並清理暫存對話，重新喚出時自動預熱。
 - **企業網路友善**：語音朗讀自動套用 `HTTPS_PROXY` / `HTTP_PROXY` 並信任 Windows 根憑證，公司 Proxy 環境也能正常發音。
@@ -62,17 +63,29 @@ https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
 
 ## 介面截圖 Gallery
 
-| 單字翻譯卡片（夜櫻微醺） | 整段翻譯＋語音朗讀（春櫻粉白） |
+| `Alt + E` 反白浮動動作列 | 唯讀文字直接顯示懸浮結果卡片 |
+| :---: | :---: |
+| <img src="docs/screenshot-selection-toolbar.png" alt="Selection Action Toolbar" width="420" /> | <img src="docs/screenshot-selection-result.png" alt="Selection Result Card" width="420" /> |
+
+| 單字翻譯卡片（夜櫻微醺） | 整段翻譯＋朗讀與貼回原視窗（春櫻粉白） |
 | :---: | :---: |
 | <img src="docs/screenshot-translate-word.png" alt="Word Translation Card" width="420" /> | <img src="docs/screenshot-translate-sentence.png" alt="Sentence Translation Card" width="420" /> |
+
+| `/` 指令面板：快捷網址＋離線工具（抹茶靜謐） | `/json` 本機零額度轉換卡片（焦糖拿鐵） |
+| :---: | :---: |
+| <img src="docs/screenshot-slash-palette.png" alt="Slash Command Palette" width="420" /> | <img src="docs/screenshot-local-tool.png" alt="Local JSON Tool Card" width="420" /> |
 
 | 程式快問＋語法高亮（賽博龐克） | 即時模型額度監控（深海極光） |
 | :---: | :---: |
 | <img src="docs/screenshot-cyberpunk-code.png" alt="Cyberpunk Code Q&A" width="420" /> | <img src="docs/screenshot-quota.png" alt="Model Quota Popover" width="420" /> |
 
-| 12 套暗 / 亮風格即時預覽（午夜藍調） | 自訂熱鍵錄製與偏好設定（奶霜燕麥） |
+| 反白動作設定：拖曳排序與執行方式（北歐純白） | 介面縮放與 12 套風格即時預覽（午夜藍調） |
 | :---: | :---: |
-| <img src="docs/screenshot-themes.png" alt="12 Light and Dark Themes" width="420" /> | <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
+| <img src="docs/screenshot-selection-actions.png" alt="Selection Action Settings" width="420" /> | <img src="docs/screenshot-themes.png" alt="Appearance and Themes" width="420" /> |
+
+| 熱鍵錄製與視窗行為設定（奶霜燕麥） |
+| :---: |
+| <img src="docs/screenshot-settings.png" alt="Hotkey Recorder and Settings" width="420" /> |
 
 ---
 
@@ -109,9 +122,10 @@ cd antigravity-quick-chat
 | `Alt + E` | 在任何軟體反白文字（或未框選直接讀游標到最前面）喚出浮動動作列（可在設定點擊錄製自訂或停用） |
 | `1` ~ `9`（浮動動作列） | 執行對應的反白動作；`Esc` 關閉動作列或取消執行中的動作 |
 | `/` | 開啟指令面板：快捷網址（如 `/g`、`/gh`）、離線工具（如 `/calc`、`/jwt`、`/json`）與擴充外掛 |
-| `Ctrl + +` / `-` / `0` | 放大 / 縮小 / 重設介面縮放（70%–150%） |
+| `Ctrl + +` / `-` / `0` 或 `Ctrl + 滾輪` | 放大 / 縮小 / 重設介面縮放（70%–150%） |
 | `Ctrl + 1` ~ `9` | 快速切換主題分頁（翻譯 / 閒聊 / 程式快問 / 自訂主題） |
 | `Ctrl + Shift + C` | 複製最新一則主要譯文 / 回覆（可設定複製後自動隱藏） |
+| `Ctrl + Shift + V` | 把最新一則譯文 / 回覆貼回剛才操作的視窗 |
 | `Ctrl + Shift + R` | 朗讀（或停止朗讀）最新一則譯文 |
 | `Ctrl + L` 或 `/clear` | 清空目前主題對話、重設上下文並自動刪除暫存紀錄 |
 | `↑` / `↓` | 空白輸入框時叫回歷史提問 |
