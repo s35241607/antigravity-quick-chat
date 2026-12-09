@@ -9,6 +9,12 @@ from hotkey import apply_window_chrome, force_foreground, get_foreground_info
 
 log = logging.getLogger("quick-chat")
 
+# Segoe Fluent Icons / MDL2 glyphs for the result-mode action buttons (same icons
+# as the Web UI's Lucide Copy / ClipboardPaste / Check).
+ICON_GLYPHS = {"copy": "", "paste": "", "check": ""}
+SUCCESS_DARK = "#34D399"
+SUCCESS_LIGHT = "#059669"
+
 SKIN_PALETTES: dict[str, dict[str, Any]] = {
     "midnight": {
         "bg": "#141923",
@@ -203,6 +209,7 @@ class FloatingSelectionTooltip:
         self._shown_at: float = 0.0
         self._font_label_family: str | None = None
         self._font_mono_family: str | None = None
+        self._font_icon_family: str | None = None
 
     def show(
         self,
@@ -518,8 +525,32 @@ class FloatingSelectionTooltip:
             if self._on_copy_result:
                 self._on_copy_result(self._result_text)
             item["label"] = "已複製"
+            item["copied"] = True
+            token = object()
+            item["copied_token"] = token
             if self._form is not None and not self._form.IsDisposed:
                 self._form.Invalidate()
+
+            def _revert() -> None:
+                time.sleep(1.5)
+                form = self._form
+                if item.get("copied_token") is not token or form is None or form.IsDisposed:
+                    return
+                try:
+                    from System import Action  # type: ignore
+
+                    def _ui() -> None:
+                        if item.get("copied_token") is token:
+                            item["label"] = "複製"
+                            item["copied"] = False
+                            if self._form is not None and not self._form.IsDisposed:
+                                self._form.Invalidate()
+
+                    form.BeginInvoke(Action(_ui))
+                except Exception:
+                    pass
+
+            threading.Thread(target=_revert, daemon=True, name="TooltipCopiedRevert").start()
             return
         if kind == "paste":
             result = self._result_text
@@ -575,6 +606,23 @@ class FloatingSelectionTooltip:
         self._font_label_family = next((c for c in label_candidates if c in installed), "Microsoft JhengHei UI")
         self._font_mono_family = next((c for c in mono_candidates if c in installed), "Consolas")
         return self._font_label_family, self._font_mono_family
+
+    def _make_icon_font(self) -> Any | None:
+        """12px (DIP) icon font matching the Web UI's 12px Lucide icons, or None when
+        neither Segoe Fluent Icons (Win11) nor Segoe MDL2 Assets (Win10) exists."""
+        import System.Drawing as Drawing  # type: ignore
+
+        if self._font_icon_family is None:
+            import System.Drawing.Text as DrawingText  # type: ignore
+
+            installed = {f.Name for f in DrawingText.InstalledFontCollection().Families}
+            self._font_icon_family = next(
+                (c for c in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if c in installed), ""
+            )
+        if not self._font_icon_family:
+            return None
+        size = float(max(10.0, 12.0 * self._dpi_scale))
+        return Drawing.Font(self._font_icon_family, size, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel)
 
     def _make_fonts(self) -> tuple[Any, Any, Any]:
         import System.Drawing as Drawing  # type: ignore
@@ -720,7 +768,8 @@ class FloatingSelectionTooltip:
 
         pad = sc(8)
         gap = sc(6)
-        btn_h = sc(28)
+        btn_gap = sc(2)
+        btn_h = sc(26)
         body_pad = sc(9)
         min_w = sc(300)
         max_w = min(sc(460), (work_right - work_left) - sc(24))
@@ -731,10 +780,12 @@ class FloatingSelectionTooltip:
         g = Drawing.Graphics.FromImage(bmp_tmp)
         try:
             title_w = self._measure_text(g, title, font_label) + sc(22)
-            copy_w = self._measure_text(g, "已複製", font_label) + sc(20)
-            paste_w = self._measure_text(g, "貼上", font_label) + sc(20)
+            # Same anatomy as the Web UI .act-btn: 9px side padding, 12px icon, 5px gap.
+            icon_w = sc(12) + sc(5)
+            copy_w = self._measure_text(g, "已複製", font_label) + icon_w + sc(18)
+            paste_w = self._measure_text(g, "貼回", font_label) + icon_w + sc(18)
             close_w = sc(26)
-            header_w = pad + title_w + gap + copy_w + gap + paste_w + gap + close_w + pad
+            header_w = pad + title_w + gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
             one_line_w = self._measure_text(g, result.replace("\n", " "), font_label)
             total_w = max(min_w, min(max_w, max(header_w, one_line_w + 2 * (pad + body_pad))))
             inner_w = total_w - 2 * (pad + body_pad)
@@ -759,12 +810,12 @@ class FloatingSelectionTooltip:
 
         right = total_w - pad
         close_x = right - close_w
-        paste_x = close_x - gap - paste_w
-        copy_x = paste_x - gap - copy_w
+        paste_x = close_x - btn_gap - paste_w
+        copy_x = paste_x - btn_gap - copy_w
         self._rects = [
             (pad, header_y, max(sc(40), copy_x - gap - pad), btn_h, {"kind": "status", "label": title, "clickable": False}),
-            (copy_x, header_y, copy_w, btn_h, {"kind": "copy", "label": "複製", "clickable": True}),
-            (paste_x, header_y, paste_w, btn_h, {"kind": "paste", "label": "貼上", "clickable": True}),
+            (copy_x, header_y, copy_w, btn_h, {"kind": "copy", "label": "複製", "icon": "copy", "clickable": True}),
+            (paste_x, header_y, paste_w, btn_h, {"kind": "paste", "label": "貼回", "icon": "paste", "clickable": True}),
             (close_x, header_y, close_w, btn_h, {"kind": "close", "label": "×", "clickable": True}),
             (pad, body_y, total_w - 2 * pad, body_h + 2 * body_pad, {"kind": "body", "label": "", "clickable": False}),
         ]
@@ -918,6 +969,9 @@ class FloatingSelectionTooltip:
         c_accent = Drawing.ColorTranslator.FromHtml(pal["accent"])
         c_accent_bg = Drawing.ColorTranslator.FromHtml(pal["accent_bg"])
         c_danger = Drawing.ColorTranslator.FromHtml(pal.get("danger", "#F87171"))
+        c_success = Drawing.ColorTranslator.FromHtml(
+            pal.get("success", SUCCESS_LIGHT if pal.get("light") else SUCCESS_DARK)
+        )
 
         g.Clear(c_bg)
 
@@ -928,6 +982,7 @@ class FloatingSelectionTooltip:
         pen_outer.Dispose()
 
         font_label, font_num, font_close = self._make_fonts()
+        font_icon = self._make_icon_font()
         flags_left = (
             WF.TextFormatFlags.VerticalCenter
             | WF.TextFormatFlags.Left
@@ -981,6 +1036,47 @@ class FloatingSelectionTooltip:
                     bpath.Dispose()
                     continue
 
+                if kind in ("copy", "paste"):
+                    # Ghost action button (Web UI .act-btn.ghost): no fill or border at
+                    # rest, accent tint on hover, success colour once copied.
+                    copied = bool(it.get("copied"))
+                    fill_col = c_accent_bg if hovered else c_bg
+                    fg_col = c_success if copied else c_accent if hovered else c_muted
+                    if hovered:
+                        gpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
+                        br_g = Drawing.SolidBrush(fill_col)
+                        g.FillPath(br_g, gpath)
+                        br_g.Dispose()
+                        gpath.Dispose()
+                    label = str(it["label"])
+                    label_w = self._measure_text(g, label, font_label)
+                    icon_sz = int(round(sc(12)))
+                    icon_gap = int(round(sc(5)))
+                    content_w = (icon_sz + icon_gap if font_icon is not None else 0) + label_w
+                    cx = int(round(rx + (rw - content_w) / 2.0))
+                    if font_icon is not None:
+                        glyph = ICON_GLYPHS["check" if copied else str(it.get("icon", "copy"))]
+                        WF.TextRenderer.DrawText(
+                            g,
+                            glyph,
+                            font_icon,
+                            Drawing.Rectangle(cx, int(ry), icon_sz, int(rh)),
+                            fg_col,
+                            fill_col,
+                            flags_center,
+                        )
+                        cx += icon_sz + icon_gap
+                    WF.TextRenderer.DrawText(
+                        g,
+                        label,
+                        font_label,
+                        Drawing.Rectangle(cx, int(ry), max(1, label_w + int(sc(2))), int(rh)),
+                        fg_col,
+                        fill_col,
+                        flags_left,
+                    )
+                    continue
+
                 if kind == "close":
                     fill_col = c_hover if hovered else c_bg
                     txt_col = c_text if hovered else c_muted
@@ -996,7 +1092,7 @@ class FloatingSelectionTooltip:
                 g.FillPath(brush_fill, path)
                 brush_fill.Dispose()
 
-                if kind in ("action", "cancel", "copy", "paste") or hovered:
+                if kind in ("action", "cancel") or hovered:
                     pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
                     g.DrawPath(pen_btn, path)
                     pen_btn.Dispose()
@@ -1059,3 +1155,5 @@ class FloatingSelectionTooltip:
             font_label.Dispose()
             font_num.Dispose()
             font_close.Dispose()
+            if font_icon is not None:
+                font_icon.Dispose()

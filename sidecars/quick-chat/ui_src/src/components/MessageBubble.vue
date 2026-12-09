@@ -4,7 +4,7 @@ import { Copy, Check, AlertCircle, Volume2, Square, Loader2, ClipboardPaste } fr
 import PresetIcon from './PresetIcon.vue'
 import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
-import { renderMarkdown } from '../utils/markdown'
+import { renderMarkdown, COPY_ICON, CHECK_ICON } from '../utils/markdown'
 import { parseTranslation, stripStreamingTags } from '../utils/translationParser'
 import { loadingKey, playingKey, toggleSpeak } from '../utils/tts'
 
@@ -92,11 +92,10 @@ function handleMarkdownClick(event: MouseEvent) {
   try {
     const rawCode = decodeURIComponent(encoded)
     emit('copy', rawCode)
-    const oldText = btn.textContent
-    btn.textContent = '已複製'
+    btn.innerHTML = `${CHECK_ICON}<span class="act-label">已複製</span>`
     btn.classList.add('copied')
     window.setTimeout(() => {
-      btn.textContent = oldText || '複製'
+      btn.innerHTML = `${COPY_ICON}<span class="act-label">複製</span>`
       btn.classList.remove('copied')
     }, 1500)
   } catch {
@@ -158,7 +157,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <button
               v-if="isTranslatePreset && !parsed && fallbackSpeakText"
               type="button"
-              class="mini-action"
+              class="act-btn ghost"
               :class="{ active: isSpeaking('fallback') }"
               title="朗讀譯文"
               @click="handleSpeak('fallback', fallbackSpeakText)"
@@ -172,7 +171,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <button
               v-if="parsed && parsed.items.length > 1"
               type="button"
-              class="mini-action"
+              class="act-btn ghost"
               :class="{ copied: copiedKey === 'all-items' }"
               title="複製全部譯詞"
               @click="handleCopyAllItems"
@@ -185,7 +184,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <button
               v-if="!parsed && canPasteBack"
               type="button"
-              class="mini-action"
+              class="act-btn ghost"
               title="複製並貼回原本視窗 (Ctrl + Shift + V)"
               @click="emit('paste-back', message.content)"
             >
@@ -196,7 +195,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <button
               v-if="!parsed"
               type="button"
-              class="mini-action"
+              class="act-btn ghost"
               :class="{ copied: copiedKey === 'full' }"
               :title="copiedKey === 'full' ? '已複製' : '複製整段'"
               @click="triggerCopy('full', message.content)"
@@ -223,24 +222,25 @@ function handleMarkdownClick(event: MouseEvent) {
                 <div class="toolbar-left">
                   <button
                     type="button"
-                    class="pill-btn"
+                    class="act-btn"
                     :class="{ active: isSpeaking('main') }"
+                    title="朗讀整段譯文"
                     @click="handleSpeak('main', parsed.main.text, parsed.main.lang, false)"
                   >
                     <Loader2 v-if="isLoadingSpeak('main')" :size="12" class="spin" />
                     <Square v-else-if="isSpeaking('main')" :size="10" />
-                    <Volume2 v-else :size="13" />
-                    <span>{{ isSpeaking('main') ? '停止朗讀' : '朗讀整段' }}</span>
+                    <Volume2 v-else :size="12" />
+                    <span>{{ isSpeaking('main') ? '停止' : '朗讀' }}</span>
                   </button>
 
                   <button
                     type="button"
-                    class="pill-btn subtle"
+                    class="act-btn mono-tag"
                     :class="{ active: isSpeaking('main', true) }"
                     title="0.75 倍慢速發音"
                     @click="handleSpeak('main', parsed.main.text, parsed.main.lang, true)"
                   >
-                    <Loader2 v-if="isLoadingSpeak('main', true)" :size="11" class="spin" />
+                    <Loader2 v-if="isLoadingSpeak('main', true)" :size="12" class="spin" />
                     <span v-else>0.75x</span>
                   </button>
                 </div>
@@ -249,23 +249,24 @@ function handleMarkdownClick(event: MouseEvent) {
                   <button
                     v-if="canPasteBack"
                     type="button"
-                    class="pill-btn"
+                    class="act-btn"
                     title="複製並貼回原本視窗 (Ctrl + Shift + V)"
                     @click="emit('paste-back', parsed.main.text)"
                   >
                     <ClipboardPaste :size="12" />
-                    <span>貼回原視窗</span>
+                    <span>貼回</span>
                   </button>
 
                   <button
                     type="button"
-                    class="pill-btn primary-copy"
+                    class="act-btn primary"
                     :class="{ copied: copiedKey === 'main' }"
+                    title="複製整段譯文"
                     @click="triggerCopy('main', parsed.main.text)"
                   >
                     <Check v-if="copiedKey === 'main'" :size="12" />
                     <Copy v-else :size="12" />
-                    <span>{{ copiedKey === 'main' ? '已複製整段' : '複製整段' }}</span>
+                    <span>{{ copiedKey === 'main' ? '已複製' : '複製' }}</span>
                   </button>
                 </div>
               </div>
@@ -281,30 +282,30 @@ function handleMarkdownClick(event: MouseEvent) {
                 <div class="item-actions">
                   <button
                     type="button"
-                    class="row-icon-btn"
+                    class="act-btn icon-only"
                     :class="{ active: isSpeaking(`item-${idx}`) }"
                     title="朗讀發音"
                     @click="handleSpeak(`item-${idx}`, item.text, item.lang, false)"
                   >
-                    <Loader2 v-if="isLoadingSpeak(`item-${idx}`)" :size="13" class="spin" />
+                    <Loader2 v-if="isLoadingSpeak(`item-${idx}`)" :size="12" class="spin" />
                     <Square v-else-if="isSpeaking(`item-${idx}`)" :size="10" />
-                    <Volume2 v-else :size="13" />
+                    <Volume2 v-else :size="12" />
                   </button>
 
                   <button
                     type="button"
-                    class="row-icon-btn slow-tag"
+                    class="act-btn icon-only mono-tag"
                     :class="{ active: isSpeaking(`item-${idx}`, true) }"
                     title="0.75x 慢速發音"
                     @click="handleSpeak(`item-${idx}`, item.text, item.lang, true)"
                   >
-                    <Loader2 v-if="isLoadingSpeak(`item-${idx}`, true)" :size="11" class="spin" />
+                    <Loader2 v-if="isLoadingSpeak(`item-${idx}`, true)" :size="12" class="spin" />
                     <span v-else>0.75x</span>
                   </button>
 
                   <button
                     type="button"
-                    class="row-copy-btn"
+                    class="act-btn"
                     :class="{ copied: copiedKey === `item-${idx}` }"
                     title="複製此譯詞"
                     @click="triggerCopy(`item-${idx}`, item.text)"
@@ -325,7 +326,7 @@ function handleMarkdownClick(event: MouseEvent) {
                   <div class="alt-actions">
                     <button
                       type="button"
-                      class="row-icon-btn"
+                      class="act-btn icon-only"
                       :class="{ active: isSpeaking(`alt-${idx}`) }"
                       title="朗讀替代說法"
                       @click="handleSpeak(`alt-${idx}`, alt.text, alt.lang, false)"
@@ -336,13 +337,13 @@ function handleMarkdownClick(event: MouseEvent) {
                     </button>
                     <button
                       type="button"
-                      class="row-copy-btn"
+                      class="act-btn"
                       :class="{ copied: copiedKey === `alt-${idx}` }"
                       title="複製替代說法"
                       @click="triggerCopy(`alt-${idx}`, alt.text)"
                     >
-                      <Check v-if="copiedKey === `alt-${idx}`" :size="11" />
-                      <Copy v-else :size="11" />
+                      <Check v-if="copiedKey === `alt-${idx}`" :size="12" />
+                      <Copy v-else :size="12" />
                       <span>{{ copiedKey === `alt-${idx}` ? '已複製' : '複製' }}</span>
                     </button>
                   </div>
@@ -509,35 +510,6 @@ function handleMarkdownClick(event: MouseEvent) {
   opacity: 1;
 }
 
-.mini-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.mini-action:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
-}
-
-.mini-action.active {
-  color: var(--skin-accent);
-  background: var(--skin-accent-soft);
-}
-
-.mini-action.copied {
-  color: var(--success);
-}
-
 .assistant-content {
   padding-left: 27px;
 }
@@ -583,57 +555,6 @@ function handleMarkdownClick(event: MouseEvent) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.pill-btn:hover {
-  background: var(--bg-active);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.pill-btn.subtle {
-  padding: 0 7px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
-
-.pill-btn.active {
-  color: var(--skin-accent);
-  border-color: var(--skin-accent);
-  background: var(--skin-accent-soft);
-}
-
-.pill-btn.primary-copy {
-  background: var(--skin-accent-soft);
-  border-color: transparent;
-  color: var(--skin-accent);
-  font-weight: 600;
-}
-
-.pill-btn.primary-copy:hover {
-  border-color: var(--skin-accent);
-}
-
-.pill-btn.copied {
-  color: var(--success);
-  border-color: var(--success);
-  background: transparent;
 }
 
 .trans-items {
@@ -684,66 +605,6 @@ function handleMarkdownClick(event: MouseEvent) {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-}
-
-.row-icon-btn {
-  height: 26px;
-  min-width: 26px;
-  padding: 0 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.row-icon-btn:hover {
-  background: var(--bg-active);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.row-icon-btn.slow-tag {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.row-icon-btn.active {
-  color: var(--skin-accent);
-  border-color: var(--skin-accent);
-  background: var(--skin-accent-soft);
-}
-
-.row-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.row-copy-btn:hover {
-  background: var(--skin-accent-soft);
-  border-color: var(--skin-accent);
-  color: var(--skin-accent);
-}
-
-.row-copy-btn.copied {
-  color: var(--success);
-  border-color: var(--success);
 }
 
 .trans-alts {

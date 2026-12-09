@@ -2037,25 +2037,25 @@ onUnmounted(() => {
             <button
               v-if="s.url"
               type="button"
-              class="inst-btn primary"
+              class="act-btn primary"
               @click="handleInstantOpen(s)"
             >
-              <ExternalLink :size="11" />
+              <ExternalLink :size="12" />
               <span>開啟</span>
             </button>
             <button
               v-if="s.copyValue"
               type="button"
-              class="inst-btn primary"
+              class="act-btn primary"
               @click="handleInstantCopy(s)"
             >
-              <Copy :size="11" />
+              <Copy :size="12" />
               <span>複製</span>
             </button>
             <button
               v-if="s.toolResult"
               type="button"
-              class="inst-btn"
+              class="act-btn"
               @click="handleInstantExpand(s)"
             >
               <span>展開</span>
@@ -3081,38 +3081,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-}
-
-.inst-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.13s ease;
-}
-
-.inst-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.inst-btn.primary {
-  background: var(--skin-accent-soft);
-  border-color: transparent;
-  color: var(--skin-accent);
-  font-weight: 600;
-}
-
-.inst-btn.primary:hover {
-  border-color: var(--skin-accent);
 }
 
 .attach-strip {

@@ -565,7 +565,7 @@ button:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 10px;
+  padding: 3px 6px 3px 12px;
   background: var(--bg-code-header);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 11px;
@@ -575,27 +575,6 @@ button:focus-visible {
 .code-lang {
   font-family: var(--font-mono);
   text-transform: lowercase;
-}
-
-.code-copy-btn {
-  background: transparent;
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  padding: 2px 8px;
-  border-radius: 5px;
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.code-copy-btn:hover {
-  background: var(--bg-active);
-  color: var(--text-primary);
-}
-
-.code-copy-btn.copied {
-  color: var(--success);
-  border-color: var(--success);
 }
 
 .code-block pre {
@@ -654,3 +633,101 @@ button:focus-visible {
 [data-theme='mint-breeze'] .hljs-function,
 [data-theme='lavender-mist'] .hljs-function,
 [data-theme='sunset-peach'] .hljs-function { color: #1d4ed8; }
+
+/* ============================================================
+   Unified action button (copy / paste-back / speak) — every copy-style
+   button in bubbles, translation cards, tool cards and code blocks.
+   Default: bordered surface. .ghost: borderless until hovered.
+   .primary: the one emphasized action of a card. .icon-only: square.
+   Hover is always accent; "copied" is always success.
+   ============================================================ */
+.act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.act-btn svg {
+  flex-shrink: 0;
+}
+
+.act-btn:hover {
+  background: var(--skin-accent-soft);
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+}
+
+.act-btn:focus-visible {
+  outline: 2px solid var(--skin-accent);
+  outline-offset: 1px;
+}
+
+.act-btn.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+
+.act-btn.ghost:hover {
+  background: var(--skin-accent-soft);
+  border-color: transparent;
+}
+
+.act-btn.primary {
+  background: var(--skin-accent-soft);
+  border-color: transparent;
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.act-btn.primary:hover {
+  border-color: var(--skin-accent);
+}
+
+.act-btn.active {
+  background: var(--skin-accent-soft);
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+}
+
+.act-btn.ghost.active {
+  border-color: transparent;
+}
+
+.act-btn.copied,
+.act-btn.copied:hover {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.act-btn.ghost.copied,
+.act-btn.ghost.copied:hover {
+  border-color: transparent;
+}
+
+.act-btn.icon-only {
+  width: 26px;
+  padding: 0;
+}
+
+.act-btn.mono-tag {
+  width: auto;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}

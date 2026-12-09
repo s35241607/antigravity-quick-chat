@@ -55,12 +55,12 @@ function handleCopy(idx: number, val: string) {
           <button
             v-if="item.copyable !== false"
             type="button"
-            class="item-copy-btn"
+            class="act-btn"
             :class="{ copied: copiedIdx === idx }"
             @click="handleCopy(idx, item.value)"
           >
-            <Check v-if="copiedIdx === idx" :size="11" />
-            <Copy v-else :size="11" />
+            <Check v-if="copiedIdx === idx" :size="12" />
+            <Copy v-else :size="12" />
             <span>{{ copiedIdx === idx ? '已複製' : '複製' }}</span>
           </button>
         </div>
@@ -203,34 +203,6 @@ function handleCopy(idx: number, val: string) {
 .item-status-badge.accent {
   background: var(--skin-accent-soft);
   color: var(--skin-accent);
-}
-
-.item-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: all 0.13s ease;
-}
-
-.item-copy-btn:hover {
-  border-color: var(--skin-accent);
-  color: var(--skin-accent);
-  background: var(--skin-accent-soft);
-}
-
-.item-copy-btn.copied {
-  color: var(--success);
-  border-color: var(--success);
 }
 
 .item-val {
