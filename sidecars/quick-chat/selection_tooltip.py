@@ -1,17 +1,48 @@
 from __future__ import annotations
 
+import ctypes
 import logging
 import threading
 import time
+from ctypes import wintypes
 from typing import Any, Callable
 
 from hotkey import apply_window_chrome, force_foreground, get_foreground_info
 
 log = logging.getLogger("quick-chat")
 
+# Private user32 instance (never mutate the shared ctypes.windll one pywebview uses).
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.ShowWindow.restype = wintypes.BOOL
+_user32.SetWindowPos.argtypes = [
+    wintypes.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+]
+_user32.SetWindowPos.restype = wintypes.BOOL
+SW_SHOWNOACTIVATE = 4
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+
 # Segoe Fluent Icons / MDL2 glyphs for the result-mode action buttons (same icons
 # as the Web UI's Lucide Copy / ClipboardPaste / Check).
-ICON_GLYPHS = {"copy": "", "paste": "", "check": ""}
+ICON_GLYPHS = {
+    "copy": "",
+    "paste": "",
+    "check": "",
+    "retry": "",
+    "switch": "",
+    "expand": "",
+    "collapse": "",
+    "continue": "",
+    "warn": "",
+}
+# Header / footer buttons drawn as ghost buttons (Web UI .act-btn.ghost).
+GHOST_KINDS = ("copy", "paste", "retry", "switch", "orig", "continue")
+ANIM_INTERVAL_MS = 60
+BAR_PERIOD_S = 1.4
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
 
@@ -178,6 +209,7 @@ class FloatingSelectionTooltip:
         on_copy_result: Callable[[str], None] | None = None,
         on_paste_result: Callable[[str], None] | None = None,
         should_ignore_blur: Callable[[int, int], bool] | None = None,
+        on_continue_result: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
         # (fg_hwnd, fg_pid) -> True when the new foreground is a transient focus thief
@@ -189,7 +221,20 @@ class FloatingSelectionTooltip:
         self._on_cancel_busy = on_cancel_busy
         self._on_copy_result = on_copy_result
         self._on_paste_result = on_paste_result
+        # (original text, result, action name) -> open the main window to follow up.
+        self._on_continue_result = on_continue_result
         self._result_text: str = ""
+        self._orig_box: Any = None
+        self._orig_expanded: bool = False
+        self._streaming: bool = False
+        self._result_elapsed: float | None = None
+        self._busy_started: float = 0.0
+        self._last_actions: list[dict[str, Any]] = []
+        self._last_action_id: str = ""
+        self._skin_id: str = "midnight"
+        self._ui_zoom: int = 100
+        self._toast_token: object | None = None
+        self._toast_kind: str = "success"
         self._result_box: Any = None
         self._result_font: Any = None
         self._form: Any = None
@@ -226,6 +271,9 @@ class FloatingSelectionTooltip:
             from System import Action  # type: ignore
 
             def _ui_show() -> None:
+                # A fresh selection: collapse the original-text panel again.
+                self._orig_expanded = False
+                self._result_elapsed = None
                 self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
 
             if host.InvokeRequired:
@@ -273,9 +321,13 @@ class FloatingSelectionTooltip:
         except Exception:
             pass
 
-    def show_result(self, title: str, result: str) -> None:
+    def show_result(
+        self, title: str, result: str, streaming: bool = False, elapsed: float | None = None
+    ) -> None:
         """Show an AI result (e.g. translation of read-only text) inside the tooltip,
-        with Copy / Paste / Close buttons, instead of replacing the selection."""
+        with Copy / Paste / Close in the header and Retry / Switch action / Original /
+        Continue in the footer, instead of replacing the selection. ``streaming`` marks
+        a partial answer that is still being written."""
         host = self._get_host_form()
         if host is None:
             return
@@ -283,7 +335,7 @@ class FloatingSelectionTooltip:
             from System import Action  # type: ignore
 
             def _ui_result() -> None:
-                self._show_result_on_ui_thread(title, result)
+                self._show_result_on_ui_thread(title, result, streaming, elapsed)
 
             if host.InvokeRequired:
                 host.BeginInvoke(Action(_ui_result))
@@ -291,6 +343,37 @@ class FloatingSelectionTooltip:
                 _ui_result()
         except Exception:
             log.exception("FloatingSelectionTooltip.show_result failed")
+
+    def show_toast(self, message: str, kind: str = "success", duration: float = 1.6) -> None:
+        """Briefly show a small confirmation pill near the selection WITHOUT taking
+        focus (the target app keeps focus so Ctrl+Z still undoes the replacement)."""
+        host = self._get_host_form()
+        if host is None:
+            return
+        token = object()
+        try:
+            from System import Action  # type: ignore
+
+            def _ui_toast() -> None:
+                self._toast_token = token
+                self._toast_kind = kind
+                self._show_status_on_ui_thread("toast", message)
+
+            def _ui_expire() -> None:
+                if self._mode == "toast" and self._toast_token is token:
+                    self._hide_on_ui_thread(restore_prev=False)
+
+            def _expire_later() -> None:
+                time.sleep(duration)
+                try:
+                    host.BeginInvoke(Action(_ui_expire))
+                except Exception:
+                    pass
+
+            host.BeginInvoke(Action(_ui_toast))
+            threading.Thread(target=_expire_later, daemon=True, name="TooltipToastExpire").start()
+        except Exception:
+            log.exception("FloatingSelectionTooltip.show_toast failed")
 
     def hide(self, restore_prev: bool = False) -> None:
         host = self._get_host_form()
@@ -349,13 +432,15 @@ class FloatingSelectionTooltip:
         import System.Windows.Forms as WF  # type: ignore
 
         timer = WF.Timer()
-        timer.Interval = 340
+        timer.Interval = ANIM_INTERVAL_MS
 
         def _on_tick(_sender: Any, _e: Any) -> None:
-            if not self._visible or self._mode != "busy" or self._form is None or self._form.IsDisposed:
+            if not self._visible or not self._is_animating() or self._form is None or self._form.IsDisposed:
                 self._stop_timer()
                 return
-            self._anim_step = (self._anim_step + 1) % 4
+            self._anim_step = (self._anim_step + 1) % 10000
+            # Only the painted chrome animates (dot, elapsed time, progress bar); the
+            # result TextBox is a child control and is not repainted by this.
             self._form.Invalidate()
 
         timer.Tick += _on_tick
@@ -363,6 +448,23 @@ class FloatingSelectionTooltip:
         # keep reference alongside form handlers
         self._handlers = (*self._handlers[:6], _on_tick)
         timer.Start()
+
+    def _is_animating(self) -> bool:
+        return self._mode == "busy" or (self._mode == "result" and self._streaming)
+
+    def _action_items(self) -> list[dict[str, Any]]:
+        return [a for a in self._last_actions[:9] if str(a.get("id", ""))]
+
+    def _run_action(self, action_id: str) -> None:
+        if not action_id:
+            return
+        self._last_action_id = action_id
+        self._on_select_action(action_id, self._text)
+
+    def _cancel_if_streaming(self) -> None:
+        if self._streaming and self._on_cancel_busy:
+            self._streaming = False
+            self._on_cancel_busy()
 
     def _ensure_form(self) -> Any:
         if self._form is not None and not self._form.IsDisposed:
@@ -427,20 +529,41 @@ class FloatingSelectionTooltip:
                     self._on_cancel_busy()
                 self._hide_on_ui_thread(restore_prev=True)
                 return
-            if self._mode != "actions":
-                return
+            if int(e.Modifiers) != 0:
+                return  # leave Ctrl+C / Ctrl+A etc. to the result text box
             num = -1
             if 49 <= code <= 57:  # D1..D9
                 num = code - 49
             elif 97 <= code <= 105:  # NumPad1..NumPad9
                 num = code - 97
+            if self._mode == "actions":
+                if num >= 0:
+                    action_items = [it for it in self._items if it["kind"] == "action"]
+                    if num < len(action_items):
+                        self._trigger_item(action_items[num])
+                return
+            if self._mode not in ("result", "error"):
+                return
+            # Result / error card: 1-9 runs another action on the same text,
+            # R retries, O toggles the original text.
             if num >= 0:
-                action_items = [it for it in self._items if it["kind"] == "action"]
-                if num < len(action_items):
-                    self._trigger_item(action_items[num])
+                items = self._action_items()
+                if num < len(items):
+                    e.Handled = True
+                    e.SuppressKeyPress = True
+                    self._run_action(str(items[num].get("id", "")))
+                return
+            if e.KeyCode == WF.Keys.R:
+                e.Handled = True
+                e.SuppressKeyPress = True
+                self._trigger_item({"kind": "retry"})
+            elif e.KeyCode == WF.Keys.O and self._mode == "result":
+                e.Handled = True
+                e.SuppressKeyPress = True
+                self._trigger_item({"kind": "orig"})
 
         def _on_deactivate(_sender: Any, _e: Any) -> None:
-            if not self._visible or self._mode == "busy":
+            if not self._visible or self._mode in ("busy", "toast"):
                 return
             shown_at = self._shown_at
 
@@ -450,7 +573,7 @@ class FloatingSelectionTooltip:
                     time.sleep(remaining)
                 else:
                     time.sleep(0.05)
-                if not self._visible or self._mode == "busy" or self._shown_at != shown_at:
+                if not self._visible or self._mode in ("busy", "toast") or self._shown_at != shown_at:
                     return
                 tip_hwnd = 0
                 try:
@@ -493,6 +616,17 @@ class FloatingSelectionTooltip:
         form.Controls.Add(box)
         self._result_box = box
 
+        orig = WF.TextBox()
+        orig.Multiline = True
+        orig.ReadOnly = True
+        orig.WordWrap = True
+        orig.BorderStyle = getattr(WF.BorderStyle, "None")
+        orig.ScrollBars = getattr(WF.ScrollBars, "None")
+        orig.TabStop = False
+        orig.Visible = False
+        form.Controls.Add(orig)
+        self._orig_box = orig
+
         self._handlers = (
             _on_paint,
             _on_mouse_move,
@@ -513,6 +647,29 @@ class FloatingSelectionTooltip:
     def _trigger_item(self, item: dict[str, Any]) -> None:
         text = self._text
         kind = item["kind"]
+        if kind == "retry":
+            self._run_action(self._last_action_id)
+            return
+        if kind == "switch":
+            self._cancel_if_streaming()
+            self._show_on_ui_thread(
+                self._text, self._last_actions, self._anchor, self._skin_id, self._ui_zoom
+            )
+            return
+        if kind == "orig":
+            if self._mode == "result":
+                self._orig_expanded = not self._orig_expanded
+                self._show_result_on_ui_thread(
+                    self._status_text, self._result_text, self._streaming, self._result_elapsed
+                )
+            return
+        if kind == "continue":
+            self._cancel_if_streaming()
+            result, title = self._result_text, self._status_text
+            self._hide_on_ui_thread(restore_prev=False)
+            if self._on_continue_result:
+                self._on_continue_result(text, result, title)
+            return
         if kind == "cancel":
             if self._on_cancel_busy:
                 self._on_cancel_busy()
@@ -563,6 +720,7 @@ class FloatingSelectionTooltip:
             self._on_custom(text)
             return
         if kind == "action":
+            self._last_action_id = str(item["id"])
             # Let app decide whether to morph tooltip into inline busy pill (replace mode)
             # or hide tooltip and open Quick Chat (chat mode).
             self._on_select_action(str(item["id"]), text)
@@ -643,7 +801,7 @@ class FloatingSelectionTooltip:
         sz = WF.TextRenderer.MeasureText(g, text, font, Drawing.Size(10000, 100), flags)
         return int(sz.Width)
 
-    def _position_and_show(self, total_w: int, total_h: int) -> None:
+    def _position_and_show(self, total_w: int, total_h: int, activate: bool = True) -> None:
         import System.Drawing as Drawing  # type: ignore
 
         form = self._ensure_form()
@@ -674,6 +832,22 @@ class FloatingSelectionTooltip:
         form.Location = Drawing.Point(int(pos_x), int(pos_y))
         self._shown_at = time.monotonic()
         self._visible = True
+
+        if not activate:
+            # Toast: show without activation so the target app keeps keyboard focus.
+            try:
+                hwnd = int(form.Handle.ToInt64())
+                _user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+                _user32.SetWindowPos(
+                    hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                apply_window_chrome(hwnd, dark=not bool(self._palette["light"]))
+                form.Refresh()
+            except Exception:
+                log.exception("tooltip toast show failed")
+            return
+
         form.Show()
         form.Refresh()
 
@@ -685,18 +859,39 @@ class FloatingSelectionTooltip:
             pass
 
     def _set_result_box_visible(self, visible: bool) -> None:
-        box = self._result_box
-        if box is not None and not box.IsDisposed:
-            box.Visible = visible
+        for box in (self._result_box, self._orig_box):
+            if box is not None and not box.IsDisposed:
+                box.Visible = visible
+
+    def _refresh_hover(self) -> None:
+        """Re-derive the hovered button after a re-layout (streaming re-renders the
+        card many times a second; resetting hover would make it flicker)."""
+        import System.Windows.Forms as WF  # type: ignore
+
+        try:
+            pt = self._form.PointToClient(WF.Cursor.Position)
+            idx = self._hit_test(int(pt.X), int(pt.Y))
+        except Exception:
+            idx = -1
+        self._hover_idx = idx
+        try:
+            self._form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
+        except Exception:
+            pass
 
     def _show_status_on_ui_thread(self, mode: str, text: str) -> None:
+        """Single-row pill: busy ("running X" + elapsed + Cancel), error (message +
+        Retry + Close) or toast (confirmation, shown without focus)."""
         import System.Drawing as Drawing  # type: ignore
 
         self._ensure_form()
         self._set_result_box_visible(False)
         self._mode = mode
         self._status_text = text
+        self._streaming = False
         self._anim_step = 0
+        if mode == "busy":
+            self._busy_started = time.monotonic()
         scale = self._dpi_scale
 
         def sc(v: float) -> int:
@@ -706,14 +901,25 @@ class FloatingSelectionTooltip:
         pad_y = sc(6)
         btn_h = sc(28)
         dot_space = sc(18)
+        gap = sc(10)
+        btn_gap = sc(4)
+
+        if mode == "busy":
+            buttons = [("cancel", "取消 Esc")]
+        elif mode == "error":
+            buttons = ([("retry", "重試")] if self._last_action_id else []) + [("close", "關閉")]
+        else:
+            buttons = []
 
         font_label, font_num, font_close = self._make_fonts()
         bmp_tmp = Drawing.Bitmap(1, 1)
         g = Drawing.Graphics.FromImage(bmp_tmp)
         try:
-            text_w = self._measure_text(g, text + "...", font_label) + sc(6)
-            btn_label = "取消 Esc" if mode == "busy" else "關閉"
-            cancel_w = self._measure_text(g, btn_label, font_label) + sc(18)
+            text_w = self._measure_text(g, text, font_label) + sc(6)
+            if mode == "busy":
+                # Room for the live elapsed counter (e.g. "12.3s").
+                text_w += self._measure_text(g, "  88.8s", font_label)
+            btn_ws = [self._measure_text(g, label, font_label) + sc(18) for _, label in buttons]
         finally:
             g.Dispose()
             bmp_tmp.Dispose()
@@ -722,40 +928,42 @@ class FloatingSelectionTooltip:
             font_close.Dispose()
 
         status_w = dot_space + text_w
-        gap = sc(10)
-        self._rects = [
-            (pad_x, pad_y, status_w, btn_h, {"kind": "status", "label": text, "clickable": False}),
-            (
-                pad_x + status_w + gap,
-                pad_y,
-                cancel_w,
-                btn_h,
-                {
-                    "kind": "cancel" if mode == "busy" else "close",
-                    "label": btn_label,
-                    "clickable": True,
-                },
-            ),
-        ]
+        self._rects = [(pad_x, pad_y, status_w, btn_h, {"kind": "status", "label": text, "clickable": False})]
+        cur_x = pad_x + status_w + gap
+        for (kind, label), bw in zip(buttons, btn_ws):
+            self._rects.append(
+                (cur_x, pad_y, bw, btn_h, {"kind": kind, "label": label, "clickable": True, "style": "pill"})
+            )
+            cur_x += bw + btn_gap
         self._hover_idx = -1
-        total_w = pad_x + status_w + gap + cancel_w + pad_x
+        total_w = (cur_x - btn_gap if buttons else pad_x + status_w) + pad_x
         total_h = btn_h + pad_y * 2
 
-        if mode == "busy":
+        if self._is_animating():
             self._start_timer()
         else:
             self._stop_timer()
-        self._position_and_show(total_w, total_h)
+        self._position_and_show(total_w, total_h, activate=(mode != "toast"))
 
-    def _show_result_on_ui_thread(self, title: str, result: str) -> None:
+    def _result_suffix(self) -> str:
+        if self._streaming:
+            return "生成中" + "." * ((self._anim_step // 6) % 3 + 1)
+        if self._result_elapsed is not None:
+            return f"{self._result_elapsed:.1f}s"
+        return ""
+
+    def _show_result_on_ui_thread(
+        self, title: str, result: str, streaming: bool = False, elapsed: float | None = None
+    ) -> None:
         import System.Drawing as Drawing  # type: ignore
         import System.Windows.Forms as WF  # type: ignore
 
-        self._stop_timer()
         self._ensure_form()
         self._mode = "result"
         self._status_text = title
         self._result_text = result
+        self._streaming = streaming
+        self._result_elapsed = elapsed
         scale = self._dpi_scale
 
         def sc(v: float) -> int:
@@ -771,31 +979,54 @@ class FloatingSelectionTooltip:
         btn_gap = sc(2)
         btn_h = sc(26)
         body_pad = sc(9)
-        min_w = sc(300)
-        max_w = min(sc(460), (work_right - work_left) - sc(24))
+        orig_pad = sc(6)
+        min_w = sc(340)
+        max_w = min(sc(480), (work_right - work_left) - sc(24))
         max_body_h = max(sc(80), min(sc(320), int((work_bottom - work_top) * 0.5)))
+        max_orig_h = sc(110)
+
+        orig_text = (self._text or "").strip()
+        show_orig = self._orig_expanded and bool(orig_text)
 
         font_label, font_num, font_close = self._make_fonts()
         bmp_tmp = Drawing.Bitmap(1, 1)
         g = Drawing.Graphics.FromImage(bmp_tmp)
         try:
             title_w = self._measure_text(g, title, font_label) + sc(22)
+            title_w += self._measure_text(g, "  生成中...", font_label)
             # Same anatomy as the Web UI .act-btn: 9px side padding, 12px icon, 5px gap.
             icon_w = sc(12) + sc(5)
-            copy_w = self._measure_text(g, "已複製", font_label) + icon_w + sc(18)
-            paste_w = self._measure_text(g, "貼回", font_label) + icon_w + sc(18)
+
+            def ghost_w(label: str) -> int:
+                return self._measure_text(g, label, font_label) + icon_w + sc(18)
+
+            copy_w = ghost_w("已複製")
+            paste_w = ghost_w("貼回")
             close_w = sc(26)
+            retry_w = ghost_w("重試")
+            switch_w = ghost_w("換動作")
+            orig_w = ghost_w("原文")
+            cont_w = ghost_w("在主視窗繼續")
             header_w = pad + title_w + gap + copy_w + btn_gap + paste_w + btn_gap + close_w + pad
+            footer_w = pad + retry_w + btn_gap + switch_w + btn_gap + orig_w + gap * 2 + cont_w + pad
             one_line_w = self._measure_text(g, result.replace("\n", " "), font_label)
-            total_w = max(min_w, min(max_w, max(header_w, one_line_w + 2 * (pad + body_pad))))
+            total_w = max(min_w, min(max_w, max(header_w, footer_w, one_line_w + 2 * (pad + body_pad))))
             inner_w = total_w - 2 * (pad + body_pad)
             flags = (
                 WF.TextFormatFlags.WordBreak
                 | WF.TextFormatFlags.TextBoxControl
                 | WF.TextFormatFlags.NoPrefix
             )
-            text_sz = WF.TextRenderer.MeasureText(g, result, font_label, Drawing.Size(int(inner_w), 100000), flags)
+            text_sz = WF.TextRenderer.MeasureText(
+                g, result or " ", font_label, Drawing.Size(int(inner_w), 100000), flags
+            )
             text_h = int(text_sz.Height) + sc(4)
+            orig_h = 0
+            if show_orig:
+                orig_sz = WF.TextRenderer.MeasureText(
+                    g, orig_text, font_label, Drawing.Size(int(inner_w), 100000), flags
+                )
+                orig_h = int(orig_sz.Height) + sc(4)
         finally:
             g.Dispose()
             bmp_tmp.Dispose()
@@ -804,26 +1035,53 @@ class FloatingSelectionTooltip:
 
         overflow = text_h > max_body_h
         body_h = min(text_h, max_body_h)
+        orig_overflow = orig_h > max_orig_h
+        orig_box_h = min(orig_h, max_orig_h)
+
         header_y = pad
-        body_y = header_y + btn_h + gap
-        total_h = body_y + body_h + 2 * body_pad + pad
+        cur_y = header_y + btn_h + gap
+        orig_y = cur_y
+        if show_orig:
+            cur_y += orig_box_h + 2 * orig_pad + gap
+        body_y = cur_y
+        footer_y = body_y + body_h + 2 * body_pad + gap
+        total_h = footer_y + btn_h + pad
 
         right = total_w - pad
         close_x = right - close_w
         paste_x = close_x - btn_gap - paste_w
         copy_x = paste_x - btn_gap - copy_w
-        self._rects = [
+        rects: list[tuple[int, int, int, int, dict[str, Any]]] = [
             (pad, header_y, max(sc(40), copy_x - gap - pad), btn_h, {"kind": "status", "label": title, "clickable": False}),
             (copy_x, header_y, copy_w, btn_h, {"kind": "copy", "label": "複製", "icon": "copy", "clickable": True}),
             (paste_x, header_y, paste_w, btn_h, {"kind": "paste", "label": "貼回", "icon": "paste", "clickable": True}),
             (close_x, header_y, close_w, btn_h, {"kind": "close", "label": "×", "clickable": True}),
-            (pad, body_y, total_w - 2 * pad, body_h + 2 * body_pad, {"kind": "body", "label": "", "clickable": False}),
         ]
-        self._hover_idx = -1
+        if show_orig:
+            rects.append(
+                (pad, orig_y, total_w - 2 * pad, orig_box_h + 2 * orig_pad, {"kind": "orig_body", "label": "", "clickable": False})
+            )
+        rects.append(
+            (pad, body_y, total_w - 2 * pad, body_h + 2 * body_pad, {"kind": "body", "label": "", "clickable": False})
+        )
+        fx = pad
+        for kind, label, icon, bw in (
+            ("retry", "重試", "retry", retry_w),
+            ("switch", "換動作", "switch", switch_w),
+            ("orig", "原文", "collapse" if show_orig else "expand", orig_w),
+        ):
+            rects.append((fx, footer_y, bw, btn_h, {"kind": kind, "label": label, "icon": icon, "clickable": True}))
+            fx += bw + btn_gap
+        if self._on_continue_result is not None:
+            rects.append(
+                (right - cont_w, footer_y, cont_w, btn_h,
+                 {"kind": "continue", "label": "在主視窗繼續", "icon": "continue", "clickable": True})
+            )
+        self._rects = rects
 
+        pal = self._palette
         box = self._result_box
         if box is not None and not box.IsDisposed:
-            pal = self._palette
             old_font = self._result_font
             box.Font = font_label
             self._result_font = font_label
@@ -837,14 +1095,42 @@ class FloatingSelectionTooltip:
             box.ScrollBars = WF.ScrollBars.Vertical if overflow else getattr(WF.ScrollBars, "None")
             box.Text = result.replace("\r\n", "\n").replace("\n", "\r\n")
             box.Location = Drawing.Point(int(pad + body_pad), int(body_y + body_pad))
-            box.Size = Drawing.Size(int(total_w - 2 * (pad + body_pad)), int(body_h))
-            box.SelectionStart = 0
-            box.SelectionLength = 0
+            box.Size = Drawing.Size(int(inner_w), int(body_h))
+            if streaming and overflow:
+                # Follow the answer as it grows.
+                box.SelectionStart = len(box.Text)
+                box.SelectionLength = 0
+                box.ScrollToCaret()
+            else:
+                box.SelectionStart = 0
+                box.SelectionLength = 0
             box.Visible = True
         else:
             font_label.Dispose()
 
+        ob = self._orig_box
+        if ob is not None and not ob.IsDisposed:
+            if show_orig:
+                ob.Font = self._result_font
+                ob.BackColor = Drawing.ColorTranslator.FromHtml(pal["bg"])
+                ob.ForeColor = Drawing.ColorTranslator.FromHtml(pal["muted"])
+                ob.ScrollBars = WF.ScrollBars.Vertical if orig_overflow else getattr(WF.ScrollBars, "None")
+                ob.Text = orig_text.replace("\r\n", "\n").replace("\n", "\r\n")
+                ob.Location = Drawing.Point(int(pad + body_pad), int(orig_y + orig_pad))
+                ob.Size = Drawing.Size(int(inner_w), int(orig_box_h))
+                ob.SelectionStart = 0
+                ob.SelectionLength = 0
+                ob.Visible = True
+            else:
+                ob.Visible = False
+
+        if self._is_animating():
+            if self._timer is None:
+                self._start_timer()
+        else:
+            self._stop_timer()
         self._position_and_show(int(total_w), int(total_h))
+        self._refresh_hover()
 
     def _show_on_ui_thread(
         self,
@@ -860,7 +1146,11 @@ class FloatingSelectionTooltip:
         self._ensure_form()
         self._set_result_box_visible(False)
         self._mode = "actions"
+        self._streaming = False
         self._text = text
+        self._last_actions = [dict(a) for a in actions]
+        self._skin_id = skin_id
+        self._ui_zoom = ui_zoom
         self._anchor = dict(anchor)
         self._palette = SKIN_PALETTES.get(skin_id, SKIN_PALETTES["midnight"])
         dpi = max(96, int(anchor.get("dpi", 96)))
@@ -1004,25 +1294,15 @@ class FloatingSelectionTooltip:
                 kind = it["kind"]
 
                 if kind == "status":
-                    dot_d = max(6, int(round(sc(7))))
-                    dot_x = int(rx + sc(2))
-                    dot_y = int(ry + (rh - dot_d) / 2)
-                    dot_col = c_danger if self._mode == "error" else c_accent
-                    br_dot = Drawing.SolidBrush(dot_col)
-                    g.FillEllipse(br_dot, dot_x, dot_y, dot_d, dot_d)
-                    br_dot.Dispose()
+                    self._paint_status(g, rx, ry, rw, rh, font_label, font_icon, flags_left, flags_center,
+                                       c_bg, c_text, c_muted, c_accent, c_danger, c_success)
+                    continue
 
-                    dots = "." * ((self._anim_step % 3) + 1) if self._mode == "busy" else ""
-                    txt_rect = Drawing.Rectangle(int(rx + sc(16)), int(ry), int(rw - sc(14)), int(rh))
-                    WF.TextRenderer.DrawText(
-                        g,
-                        f"{self._status_text}{dots}",
-                        font_label,
-                        txt_rect,
-                        c_danger if self._mode == "error" else c_text,
-                        c_bg,
-                        flags_left,
-                    )
+                if kind == "orig_body":
+                    # Original text: quiet panel with an accent rail on the left.
+                    rail = Drawing.SolidBrush(c_border)
+                    g.FillRectangle(rail, int(rx + sc(1)), int(ry + sc(2)), max(2, int(round(sc(2.5)))), int(rh - sc(4)))
+                    rail.Dispose()
                     continue
 
                 if kind == "body":
@@ -1036,7 +1316,7 @@ class FloatingSelectionTooltip:
                     bpath.Dispose()
                     continue
 
-                if kind in ("copy", "paste"):
+                if kind in GHOST_KINDS and it.get("style") != "pill":
                     # Ghost action button (Web UI .act-btn.ghost): no fill or border at
                     # rest, accent tint on hover, success colour once copied.
                     copied = bool(it.get("copied"))
@@ -1055,7 +1335,7 @@ class FloatingSelectionTooltip:
                     content_w = (icon_sz + icon_gap if font_icon is not None else 0) + label_w
                     cx = int(round(rx + (rw - content_w) / 2.0))
                     if font_icon is not None:
-                        glyph = ICON_GLYPHS["check" if copied else str(it.get("icon", "copy"))]
+                        glyph = ICON_GLYPHS.get("check" if copied else str(it.get("icon", "copy")), "")
                         WF.TextRenderer.DrawText(
                             g,
                             glyph,
@@ -1077,11 +1357,11 @@ class FloatingSelectionTooltip:
                     )
                     continue
 
-                if kind == "close":
+                if kind == "close" and it.get("style") != "pill":
                     fill_col = c_hover if hovered else c_bg
                     txt_col = c_text if hovered else c_muted
-                elif kind in ("custom", "cancel"):
-                    fill_col = c_accent_bg if hovered else c_elev if kind == "cancel" else c_bg
+                elif kind in ("custom", "cancel") or it.get("style") == "pill":
+                    fill_col = c_accent_bg if hovered else c_elev if kind != "custom" else c_bg
                     txt_col = c_accent if hovered else c_muted
                 else:
                     fill_col = c_accent_bg if hovered else c_elev
@@ -1092,13 +1372,13 @@ class FloatingSelectionTooltip:
                 g.FillPath(brush_fill, path)
                 brush_fill.Dispose()
 
-                if kind in ("action", "cancel") or hovered:
+                if kind == "action" or it.get("style") == "pill" or hovered:
                     pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
                     g.DrawPath(pen_btn, path)
                     pen_btn.Dispose()
                 path.Dispose()
 
-                if kind == "close":
+                if kind == "close" and it.get("style") != "pill":
                     WF.TextRenderer.DrawText(
                         g,
                         "×",
@@ -1151,9 +1431,95 @@ class FloatingSelectionTooltip:
                         fill_col,
                         flags_center,
                     )
+            if self._is_animating():
+                self._paint_progress_bar(g, fw, fh, c_accent)
         finally:
             font_label.Dispose()
             font_num.Dispose()
             font_close.Dispose()
             if font_icon is not None:
                 font_icon.Dispose()
+
+    def _paint_progress_bar(self, g: Any, fw: int, fh: int, c_accent: Any) -> None:
+        """Indeterminate bar sliding along the bottom edge while a run is in flight."""
+        import System.Drawing as Drawing  # type: ignore
+
+        scale = self._dpi_scale
+        bar_h = max(2, int(round(2 * scale)))
+        seg_w = max(24, int(fw * 0.28))
+        phase = (time.monotonic() % BAR_PERIOD_S) / BAR_PERIOD_S
+        # ease in-out so the segment glides instead of moving linearly
+        eased = phase * phase * (3 - 2 * phase)
+        x = int(-seg_w + eased * (fw + seg_w))
+        x0, x1 = max(1, x), min(fw - 1, x + seg_w)
+        if x1 <= x0:
+            return
+        br = Drawing.SolidBrush(c_accent)
+        g.FillRectangle(br, x0, fh - 1 - bar_h, x1 - x0, bar_h)
+        br.Dispose()
+
+    def _paint_status(
+        self, g: Any, rx: int, ry: int, rw: int, rh: int, font_label: Any, font_icon: Any,
+        flags_left: Any, flags_center: Any, c_bg: Any, c_text: Any, c_muted: Any,
+        c_accent: Any, c_danger: Any, c_success: Any,
+    ) -> None:
+        import math
+
+        import System.Drawing as Drawing  # type: ignore
+        import System.Windows.Forms as WF  # type: ignore
+
+        scale = self._dpi_scale
+
+        def sc(v: float) -> float:
+            return v * scale
+
+        mode = self._mode
+        x = int(rx + sc(2))
+
+        if mode == "toast" and font_icon is not None:
+            col = c_success if self._toast_kind == "success" else c_danger
+            icon_sz = int(round(sc(14)))
+            WF.TextRenderer.DrawText(
+                g, ICON_GLYPHS["check" if self._toast_kind == "success" else "warn"], font_icon,
+                Drawing.Rectangle(x - int(sc(1)), int(ry), icon_sz, int(rh)), col, c_bg, flags_center,
+            )
+        else:
+            dot_d = max(6, int(round(sc(7))))
+            dot_y = int(ry + (rh - dot_d) / 2)
+            if mode == "error":
+                dot_col = c_danger
+            elif mode == "toast":
+                dot_col = c_success
+            else:
+                dot_col = c_accent
+            if self._is_animating():
+                # Breathing dot: fades between 35% and 100% opacity.
+                t = time.monotonic()
+                alpha = int(90 + 165 * (0.5 + 0.5 * math.sin(t * 2 * math.pi / 1.1)))
+                dot_col = Drawing.Color.FromArgb(alpha, dot_col)
+            br_dot = Drawing.SolidBrush(dot_col)
+            g.FillEllipse(br_dot, x, dot_y, dot_d, dot_d)
+            br_dot.Dispose()
+
+        tx = int(rx + sc(16))
+        main = self._status_text
+        main_col = c_danger if mode == "error" else c_text
+        main_w = self._measure_text(g, main, font_label)
+        avail = int(rw - sc(14))
+        WF.TextRenderer.DrawText(
+            g, main, font_label, Drawing.Rectangle(tx, int(ry), max(1, min(avail, main_w + int(sc(2)))), int(rh)),
+            main_col, c_bg, flags_left,
+        )
+        suffix = ""
+        if mode == "busy":
+            suffix = f"{max(0.0, time.monotonic() - self._busy_started):.1f}s"
+        elif mode == "result":
+            suffix = self._result_suffix()
+        if suffix:
+            sx = tx + main_w + int(sc(8))
+            sw = int(rx + rw) - sx
+            if sw > 4:
+                WF.TextRenderer.DrawText(
+                    g, suffix, font_label, Drawing.Rectangle(sx, int(ry), sw, int(rh)),
+                    c_muted, c_bg, flags_left | WF.TextFormatFlags.EndEllipsis,
+                )

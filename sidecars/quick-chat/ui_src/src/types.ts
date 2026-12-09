@@ -302,9 +302,12 @@ export interface StreamEventPayload {
 }
 
 export interface HostActionPayload {
-  type: 'translateSelection' | 'selectionAction' | 'runSelectionAction'
+  type: 'translateSelection' | 'selectionAction' | 'runSelectionAction' | 'continueSelectionResult'
   text?: string
   actionId?: string
+  /** continueSelectionResult: the tooltip result and the action that produced it */
+  result?: string
+  actionName?: string
   hasPrevWindow?: boolean
 }
 

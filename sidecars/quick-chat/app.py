@@ -245,6 +245,7 @@ class QuickChatApp:
             should_ignore_blur=lambda hwnd, pid: self._is_agy_related_window(
                 pid, describe_window(hwnd, pid)
             ),
+            on_continue_result=self._on_tooltip_continue,
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
@@ -790,8 +791,36 @@ class QuickChatApp:
         def _run() -> None:
             ok = paste_text_to_window(target, text)
             log.info("tooltip result pasted=%s (hwnd=%s, chars=%d)", ok, target, len(text))
+            self._toast_paste_outcome(ok, "已貼回")
 
         threading.Thread(target=_run, daemon=True, name="TooltipPasteResult").start()
+
+    def _toast_paste_outcome(self, ok: bool, done_label: str) -> None:
+        # paste_text_to_window always leaves the text on the clipboard first.
+        if ok:
+            self.selection_tooltip.show_toast(f"{done_label} · Ctrl+Z 復原")
+        else:
+            self.selection_tooltip.show_toast("無法貼回，結果已複製到剪貼簿", kind="warn", duration=2.4)
+
+    def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> None:
+        """Result card -> main window: carry the original text and the result over
+        so the user can ask a follow-up question."""
+        self._auto_selected_text = False
+
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
+            self._emit_action_to_js(
+                {
+                    "type": "continueSelectionResult",
+                    "text": text,
+                    "result": result,
+                    "actionName": action_name,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipContinue").start()
 
     def _on_tooltip_cancel_busy(self) -> None:
         if self._inline_cancel is not None:
@@ -872,7 +901,7 @@ class QuickChatApp:
                     partial = "".join(streamed).strip()
                     if partial:
                         last_push[0] = now
-                        self.selection_tooltip.show_result(action_name, partial)
+                        self.selection_tooltip.show_result(action_name, partial, streaming=True)
 
             def _on_done(resp_text: str, err: str | None) -> None:
                 if cancel_ev.is_set():
@@ -881,11 +910,12 @@ class QuickChatApp:
                     # Finished: closing the tooltip from now on must not cancel anything.
                     self._inline_cancel = None
                 first = timing.get("first")
+                elapsed = time.perf_counter() - t_action
                 log.info(
                     "inline timing [%s]: first_token=%s done=%.2fs",
                     action_name,
                     f"{first:.2f}s" if first is not None else "n/a",
-                    time.perf_counter() - t_action,
+                    elapsed,
                 )
                 if err:
                     log.warning("inline replace failed: %s", err)
@@ -897,7 +927,7 @@ class QuickChatApp:
                     return
                 if not in_place:
                     log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
-                    self.selection_tooltip.show_result(action_name, cleaned)
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
                     return
                 self.selection_tooltip.hide(restore_prev=False)
                 time.sleep(0.06)
@@ -906,6 +936,9 @@ class QuickChatApp:
                     "inline replace [%s] pasted=%s (hwnd=%s, chars=%d)",
                     action_name, ok, target_hwnd, len(cleaned),
                 )
+                # Small confirmation that doesn't take focus, so Ctrl+Z still undoes it.
+                time.sleep(0.12)
+                self._toast_paste_outcome(ok, f"{action_name}完成")
 
             self.bridge.run_inline_oneshot(
                 prompt_text=direct_prompt,

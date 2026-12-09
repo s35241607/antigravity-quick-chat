@@ -29,125 +29,34 @@ import MessageBubble from './components/MessageBubble.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
-import {
-  LOCAL_SLASH_COMMANDS,
-  buildCalcResult,
-  detectInstantSuggestions,
-  expandPluginTemplate,
-  runLocalSlashCommand,
-} from './utils/localTools'
+import { DEFAULT_MODELS, DEFAULT_SETTINGS } from './defaults'
+import { useImageAttachments } from './composables/useImageAttachments'
+import { useQuota } from './composables/useQuota'
+import { useSlashCommands } from './composables/useSlashCommands'
+import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
+import { buildCalcResult } from './utils/localTools'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
-import {
-  DEFAULT_SELECTION_ACTIONS,
-  DEFAULT_WEB_SHORTCUTS,
-  resolveShortcutUrl,
-} from './utils/webShortcuts'
+import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
 import {
   THEME_SKINS,
   type AppSettings,
   type ChatMessage,
-  type CustomSlashPlugin,
   type ExternalPluginMeta,
   type HostActionPayload,
-  type ImageAttachment,
   type InstantSuggestion,
   type LocalToolResult,
   type ModelOption,
   type Preset,
-  type QuotaGroup,
   type SelectionAction,
   type StreamEventPayload,
   type ThemeSkin,
-  type WebShortcut,
 } from './types'
 
-const MIN_ZOOM = 70
-const MAX_ZOOM = 150
-
-const defaultSettings: AppSettings = {
-  hotkey: 'Alt+Space',
-  translateHotkey: 'Alt+E',
-  selectionActionMode: 'tooltip',
-  theme: 'midnight',
-  uiZoom: 100,
-  scaleWindowWithZoom: true,
-  alwaysOnTop: true,
-  hideOnBlur: true,
-  hideAfterCopy: false,
-  autoSpeakWord: true,
-  idleReclaimMinutes: 30,
-  launchAtLogin: false,
-  defaultModel: 'gemini-4-hydrogen-low',
-  autoCleanConversations: true,
-  prewarmEnabled: true,
-  geminiApiKey: '',
-  activePresetId: 'translate',
-  webShortcuts: JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS)),
-  selectionActions: JSON.parse(JSON.stringify(DEFAULT_SELECTION_ACTIONS)),
-  disabledLocalTools: [],
-  customPlugins: [],
-  presets: [
-    {
-      id: 'translate',
-      name: '翻譯',
-      icon: 'languages',
-      accent: '#60A5FA',
-      description: '中英日自然翻譯、語音發音與獨立複製',
-      systemPrompt:
-        '你是專業的多語翻譯助手。若使用者輸入非繁體中文，請翻譯成自然流暢的繁體中文（台灣用語）；若輸入繁體中文，請翻譯成自然道地的英文。',
-      model: 'gemini-4-hydrogen-low',
-      starters: [
-        '翻成自然英文：這個功能我下午會補上測試',
-        '翻成繁體中文：The deployment rolled back due to a failing health check.',
-        "潤飾成更專業的英文 Slack 訊息：sorry I'm late, traffic was crazy",
-      ],
-    },
-    {
-      id: 'casual',
-      name: '閒聊',
-      icon: 'message-circle',
-      accent: '#A78BFA',
-      description: '日常快問快答、靈感發想',
-      systemPrompt:
-        '你是輕鬆、聰明且精簡的繁體中文聊天夥伴。請用自然好讀的方式直接回答，重點明確、不囉嗦。',
-      model: 'gemini-4-hydrogen-low',
-      starters: [
-        '今天晚餐不知道吃什麼，給我 5 個點子',
-        '用三句話解釋什麼是量子糾纏',
-        '推薦三部適合週末放鬆看的高評價電影',
-      ],
-    },
-    {
-      id: 'code',
-      name: '程式快問',
-      icon: 'terminal',
-      accent: '#34D399',
-      description: '語法查詢、正規表示式、除錯速解',
-      systemPrompt:
-        '你是資深全端工程師，偏好 Vue 3 (TypeScript)、Python (FastAPI) 與 PostgreSQL。請用繁體中文簡潔回答，優先提供可直接複製使用的程式碼範例。',
-      model: 'gemini-4-hydrogen-medium',
-      starters: [
-        '寫一個驗證台灣手機號碼的 Regex',
-        'PostgreSQL 怎麼查目前鎖住的 query？',
-        'Vue 3 watch 跟 watchEffect 什麼時候該用哪個？',
-      ],
-    },
-  ],
-}
-
-const settings = ref<AppSettings>(JSON.parse(JSON.stringify(defaultSettings)))
-const models = ref<ModelOption[]>([
-  { slug: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-  { slug: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-  { slug: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-  { slug: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-])
-const quotaGroups = ref<QuotaGroup[]>([])
+const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
+const models = ref<ModelOption[]>([...DEFAULT_MODELS])
 const externalPlugins = ref<ExternalPluginMeta[]>([])
 const pluginsDir = ref('')
-const refreshingQuota = ref(false)
-let lastQuotaFetchAt = 0
 
 const messagesByPreset = reactive<Record<string, ChatMessage[]>>({})
 const streamingByPreset = reactive<Record<string, boolean>>({})
@@ -157,58 +66,32 @@ const historyByPreset = reactive<Record<string, string[]>>({})
 const historyCursorByPreset = reactive<Record<string, number>>({})
 
 const inputText = ref('')
-const pendingImages = ref<ImageAttachment[]>([])
+const {
+  pendingImages,
+  isDraggingFile,
+  fileInputRef,
+  previewImageSrc,
+  openImagePreview,
+  closeImagePreview,
+  openFilePicker,
+  handlePaste,
+  handleFileInputChange,
+  handleDragOver,
+  handleDrop,
+  removePendingImage,
+} = useImageAttachments({ showToast, focusInput })
 const isMultiline = ref(false)
-const isDraggingFile = ref(false)
 const showSettings = ref(false)
 const showModelMenu = ref(false)
 const showSkinMenu = ref(false)
-const zoomPreviewDirty = ref(false)
-let zoomPersistTimer: number | null = null
 const pendingSelection = ref('')
 const hasPrevWindow = ref(true)
-const slashActiveIdx = ref(0)
-const slashPaletteRef = ref<HTMLElement | null>(null)
-let lastSlashPointer = { x: -1, y: -1 }
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
 const toastText = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
-const fileInputRef = ref<HTMLInputElement | null>(null)
-const previewImageSrc = ref<string | null>(null)
-
-function openImagePreview(src: string) {
-  previewImageSrc.value = src
-}
-
-function closeImagePreview() {
-  previewImageSrc.value = null
-  focusInput()
-}
-
-// The native file picker steals focus; tell the host so hide-on-blur doesn't
-// close the window while the user is choosing a file.
-function openFilePicker() {
-  const input = fileInputRef.value
-  if (!input) return
-  let finished = false
-  const done = () => {
-    if (finished) return
-    finished = true
-    window.removeEventListener('focus', done)
-    input.removeEventListener('cancel', done)
-    input.removeEventListener('change', done)
-    window.pywebview?.api?.set_file_dialog_open?.(false)
-    focusInput()
-  }
-  window.pywebview?.api?.set_file_dialog_open?.(true)
-  input.addEventListener('cancel', done)
-  input.addEventListener('change', done)
-  window.addEventListener('focus', done)
-  input.click()
-}
 
 const activePreset = computed<Preset>(() => {
   return (
@@ -245,122 +128,30 @@ const activeSkin = computed(() => {
 const darkSkins = computed(() => THEME_SKINS.filter((s) => !s.isLight))
 const lightSkins = computed(() => THEME_SKINS.filter((s) => s.isLight))
 
-const activeQuotaGroup = computed<QuotaGroup | null>(() => {
-  if (!quotaGroups.value.length) return null
-  const isClaude = activeModelSlug.value.toLowerCase().includes('claude')
-  return (
-    quotaGroups.value.find((g) =>
-      isClaude ? /claude|gpt/i.test(g.name) : /gemini/i.test(g.name)
-    ) || quotaGroups.value[0]
-  )
-})
+const {
+  quotaGroups,
+  refreshingQuota,
+  activeQuotaGroup,
+  activeQuotaPercent,
+  quotaTone,
+  formatResetTime,
+  handleRefreshQuota,
+  setQuota,
+  quotaAgeMs,
+} = useQuota(activeModelSlug)
 
-const activeQuotaPercent = computed<number | null>(() => {
-  const grp = activeQuotaGroup.value
-  if (!grp) return null
-  const fiveH = grp.buckets.find((b) => b.window === '5h')
-  const weekly = grp.buckets.find((b) => b.window === 'weekly')
-  if (fiveH?.percent != null && weekly?.percent != null) {
-    return Math.min(fiveH.percent, weekly.percent)
-  }
-  return fiveH?.percent ?? weekly?.percent ?? null
-})
-
-function quotaTone(pct: number | null): string {
-  if (pct == null) return 'var(--skin-accent)'
-  if (pct <= 20) return 'var(--danger)'
-  if (pct <= 50) return 'var(--warning)'
-  return 'var(--success)'
-}
-
-function formatResetTime(iso: string): string {
-  if (!iso || iso.startsWith('1970-')) return '未開始消耗'
-  try {
-    const dt = new Date(iso)
-    const now = Date.now()
-    const diffMs = dt.getTime() - now
-    if (diffMs <= 0) return '即將重置'
-    const mins = Math.round(diffMs / 60000)
-    if (mins < 60) return `${mins} 分後重置`
-    const hrs = Math.floor(mins / 60)
-    const remM = mins % 60
-    if (hrs < 24) return `${hrs}h ${remM}m 後重置`
-    const days = Math.floor(hrs / 24)
-    return `${days} 天 ${hrs % 24}h 後重置`
-  } catch {
-    return ''
-  }
-}
-
-async function handleRefreshQuota() {
-  if (!window.pywebview?.api?.refresh_quota || refreshingQuota.value) return
-  refreshingQuota.value = true
-  try {
-    const groups = await window.pywebview.api.refresh_quota()
-    if (groups && groups.length) {
-      quotaGroups.value = groups
-      lastQuotaFetchAt = Date.now()
-    }
-  } finally {
-    refreshingQuota.value = false
-  }
-}
-
-function clampZoom(val: unknown): number {
-  const num = Number(val)
-  if (Number.isNaN(num)) return 100
-  const pct = num >= 0.5 && num <= 2.0 ? Math.round(num * 100) : Math.round(num)
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pct))
-}
-
-function applyZoom(zoomPct?: number) {
-  const pct = clampZoom(zoomPct ?? settings.value.uiZoom ?? 100)
-  document.documentElement.style.zoom = String(pct / 100)
-}
-
-function setZoom(nextZoom: number, showFeedback = true) {
-  const clamped = clampZoom(nextZoom)
-  const changed = clamped !== settings.value.uiZoom
-  settings.value.uiZoom = clamped
-  applyZoom(clamped)
-  if (showFeedback) {
-    showToast(`介面縮放：${clamped}%`)
-  }
-  if (!changed && !zoomPreviewDirty.value) return
-  if (window.pywebview?.api?.set_zoom) {
-    // Immediately resize native window without disk I/O, then debounce persistence.
-    window.pywebview.api.set_zoom(clamped, settings.value.scaleWindowWithZoom, false)
-    if (zoomPersistTimer !== null) {
-      window.clearTimeout(zoomPersistTimer)
-    }
-    zoomPersistTimer = window.setTimeout(() => {
-      zoomPersistTimer = null
-      window.pywebview?.api?.set_zoom(
-        settings.value.uiZoom,
-        settings.value.scaleWindowWithZoom,
-        true
-      )
-    }, 220)
-  }
-}
-
-function adjustZoom(delta: number) {
-  setZoom((settings.value.uiZoom || 100) + delta)
-}
-
-function resetZoom() {
-  setZoom(100)
-}
+const {
+  zoomPreviewDirty,
+  applyZoom,
+  adjustZoom,
+  resetZoom,
+  previewZoom: handlePreviewZoom,
+  revertZoomPreview,
+} = useZoom(settings, showToast)
 
 function handlePreviewTheme(skinId: ThemeSkin) {
   document.documentElement.setAttribute('data-theme', skinId)
   window.pywebview?.api?.preview_theme(skinId)
-}
-
-function handlePreviewZoom(zoom: number, scaleWindow: boolean) {
-  zoomPreviewDirty.value = true
-  applyZoom(zoom)
-  window.pywebview?.api?.preview_zoom?.(zoom, scaleWindow)
 }
 
 function handleCloseSettings() {
@@ -368,14 +159,7 @@ function handleCloseSettings() {
   // Revert previewed theme and zoom back to saved values if user cancelled
   applyTheme()
   window.pywebview?.api?.preview_theme(settings.value.theme)
-  if (zoomPreviewDirty.value) {
-    zoomPreviewDirty.value = false
-    applyZoom(settings.value.uiZoom)
-    window.pywebview?.api?.preview_zoom?.(
-      settings.value.uiZoom,
-      settings.value.scaleWindowWithZoom
-    )
-  }
+  revertZoomPreview()
   focusInput()
 }
 
@@ -392,233 +176,28 @@ const hotkeyParts = computed(() =>
   (settings.value.hotkey || 'Alt+Space').split('+').map((s) => s.trim())
 )
 
-interface SlashPaletteItem {
-  id: string
-  kind: 'web' | 'tool' | 'plugin' | 'builtin'
-  cmd: string
-  title: string
-  subtitle: string
-  shortcut?: WebShortcut
-  customPlugin?: CustomSlashPlugin
-  externalPlugin?: ExternalPluginMeta
-  needsArg?: boolean
-}
-
-const parsedSlash = computed(() => {
-  const raw = inputText.value.trimStart()
-  if (!raw.startsWith('/')) return null
-  const spaceIdx = raw.search(/\s/)
-  const cmd = (spaceIdx === -1 ? raw.slice(1) : raw.slice(1, spaceIdx)).toLowerCase()
-  const arg = spaceIdx === -1 ? '' : raw.slice(spaceIdx + 1)
-  return { cmd, arg, hasSpace: spaceIdx !== -1 }
-})
-
-const disabledToolSet = computed(
-  () => new Set((settings.value.disabledLocalTools || []).map((d) => d.toLowerCase()))
-)
-
-const enabledLocalTools = computed(() =>
-  LOCAL_SLASH_COMMANDS.filter((t) => !disabledToolSet.value.has(t.cmd))
-)
-
-const enabledCustomPlugins = computed(() =>
-  (settings.value.customPlugins || []).filter((p) => p.enabled && p.cmd.trim())
-)
-
-const enabledExternalPlugins = computed(() =>
-  externalPlugins.value.filter(
-    (p) => !p.error && p.cmd.trim() && !disabledToolSet.value.has(p.id.toLowerCase())
-  )
-)
-
-const slashPaletteItems = computed<SlashPaletteItem[]>(() => {
-  const parsed = parsedSlash.value
-  if (!parsed) return []
-  const { cmd, arg, hasSpace } = parsed
-  const shortcuts = settings.value.webShortcuts || []
-  const items: SlashPaletteItem[] = []
-
-  const stripCmdUsage = (usage: string) => usage.replace(/^\/\S+\s*/, '').trim()
-
-  // If user already typed "/cmd arg", narrow to exact command match
-  if (hasSpace && cmd) {
-    const exactWeb = shortcuts.find((s) => s.keyword.toLowerCase() === cmd)
-    if (exactWeb) {
-      return [
-        {
-          id: `web-${exactWeb.id}`,
-          kind: 'web',
-          cmd: exactWeb.keyword,
-          title: exactWeb.name,
-          subtitle: resolveShortcutUrl(exactWeb, arg),
-          shortcut: exactWeb,
-        },
-      ]
-    }
-    const exactCustom = enabledCustomPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
-    if (exactCustom) {
-      return [
-        {
-          id: `plug-${exactCustom.id}`,
-          kind: 'plugin',
-          cmd: exactCustom.cmd,
-          title: exactCustom.name,
-          subtitle: exactCustom.description || (exactCustom.kind === 'prompt' ? '自訂 AI 指令' : '本地文字片段'),
-          customPlugin: exactCustom,
-        },
-      ]
-    }
-    const exactExt = enabledExternalPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
-    if (exactExt) {
-      return [
-        {
-          id: `ext-${exactExt.id}`,
-          kind: 'plugin',
-          cmd: exactExt.cmd,
-          title: exactExt.name,
-          subtitle: exactExt.description || `${exactExt.fileName}`,
-          externalPlugin: exactExt,
-        },
-      ]
-    }
-    const exactTool = enabledLocalTools.value.find((t) => t.cmd === cmd)
-    if (exactTool) {
-      return [
-        {
-          id: `tool-${exactTool.cmd}`,
-          kind: 'tool',
-          cmd: exactTool.cmd,
-          title: stripCmdUsage(exactTool.usage),
-          subtitle: exactTool.description,
-        },
-      ]
-    }
-    return []
-  }
-
-  // 1. Web shortcuts
-  for (const sc of shortcuts) {
-    const kw = sc.keyword.toLowerCase()
-    if (!cmd || kw.includes(cmd) || sc.name.toLowerCase().includes(cmd)) {
-      items.push({
-        id: `web-${sc.id}`,
-        kind: 'web',
-        cmd: sc.keyword,
-        title: sc.name,
-        subtitle: resolveShortcutUrl(sc, arg),
-        shortcut: sc,
-      })
-    }
-  }
-
-  // 2. Custom & External Plugins
-  for (const p of enabledCustomPlugins.value) {
-    const kw = p.cmd.toLowerCase()
-    if (
-      !cmd ||
-      kw.includes(cmd) ||
-      p.name.toLowerCase().includes(cmd) ||
-      p.description.toLowerCase().includes(cmd)
-    ) {
-      items.push({
-        id: `plug-${p.id}`,
-        kind: 'plugin',
-        cmd: p.cmd,
-        title: p.name,
-        subtitle: p.description || (p.kind === 'prompt' ? '自訂 AI 指令' : '本地文字片段'),
-        customPlugin: p,
-        needsArg: p.kind === 'prompt' && /\{\{input\}\}|\{input\}/i.test(p.template),
-      })
-    }
-  }
-  for (const ext of enabledExternalPlugins.value) {
-    const kw = ext.cmd.toLowerCase()
-    if (
-      !cmd ||
-      kw.includes(cmd) ||
-      ext.name.toLowerCase().includes(cmd) ||
-      ext.description.toLowerCase().includes(cmd)
-    ) {
-      items.push({
-        id: `ext-${ext.id}`,
-        kind: 'plugin',
-        cmd: ext.cmd,
-        title: ext.name,
-        subtitle: ext.description || ext.fileName,
-        externalPlugin: ext,
-      })
-    }
-  }
-
-  // 3. Enabled built-in local tools
-  const noArgCmds = new Set(['ts', 'uuid', 'pass'])
-  for (const t of enabledLocalTools.value) {
-    if (!cmd || t.cmd.includes(cmd) || t.description.toLowerCase().includes(cmd)) {
-      items.push({
-        id: `tool-${t.cmd}`,
-        kind: 'tool',
-        cmd: t.cmd,
-        title: stripCmdUsage(t.usage),
-        subtitle: t.description,
-        needsArg: !noArgCmds.has(t.cmd),
-      })
-    }
-  }
-
-  // 4. Built-in /clear
-  if (!cmd || 'clear'.includes(cmd)) {
-    items.push({
-      id: 'builtin-clear',
-      kind: 'builtin',
-      cmd: 'clear',
-      title: '清空目前對話',
-      subtitle: `清空「${activePreset.value.name}」並重設上下文`,
-    })
-  }
-
-  return items
-})
-
-watch(slashPaletteItems, () => {
-  slashActiveIdx.value = 0
-  nextTick(() => {
-    if (slashPaletteRef.value) slashPaletteRef.value.scrollTop = 0
-  })
-})
-
-watch(slashActiveIdx, () => {
-  nextTick(() => {
-    const container = slashPaletteRef.value
-    if (!container) return
-    const activeEl = container.querySelector<HTMLElement>('.slash-row.active')
-    if (!activeEl) return
-    const cTop = container.scrollTop
-    const cBottom = cTop + container.clientHeight
-    const elTop = activeEl.offsetTop
-    const elBottom = elTop + activeEl.offsetHeight
-    if (elTop < cTop + 4) {
-      container.scrollTop = Math.max(0, elTop - 5)
-    } else if (elBottom > cBottom - 4) {
-      container.scrollTop = elBottom - container.clientHeight + 5
-    }
-  })
-})
-
-function handleSlashMouseMove(idx: number, e: MouseEvent) {
-  if (e.clientX === lastSlashPointer.x && e.clientY === lastSlashPointer.y) return
-  lastSlashPointer = { x: e.clientX, y: e.clientY }
-  if (slashActiveIdx.value !== idx) {
-    slashActiveIdx.value = idx
-  }
-}
-
-const instantSuggestions = computed<InstantSuggestion[]>(() => {
-  if (slashPaletteItems.value.length > 0) return []
-  return detectInstantSuggestions(
-    inputText.value,
-    settings.value.webShortcuts || [],
-    settings.value.disabledLocalTools || []
-  )
+const {
+  slashActiveIdx,
+  slashPaletteRef,
+  slashPaletteItems,
+  instantSuggestions,
+  handleSlashMouseMove,
+  executeSlashPaletteItem,
+  tryRunSlashInput,
+} = useSlashCommands({
+  settings,
+  externalPlugins,
+  inputText,
+  activePreset,
+  handleClear,
+  handleSend,
+  handleCopy,
+  openExternalUrl,
+  appendLocalToolCard,
+  selectPreset,
+  showToast,
+  resizeTextarea,
+  focusInput,
 })
 
 const canSend = computed(() =>
@@ -661,12 +240,6 @@ function applyTheme() {
 watch(
   () => settings.value.theme,
   () => applyTheme(),
-  { immediate: true }
-)
-
-watch(
-  () => settings.value.uiZoom,
-  () => applyZoom(),
   { immediate: true }
 )
 
@@ -713,69 +286,6 @@ function selectPreset(id: string) {
   }
 }
 
-function addImageFile(file: File) {
-  if (!file.type.startsWith('image/')) return
-  if (pendingImages.value.length >= 3) {
-    showToast('單次最多附加 3 張圖片')
-    return
-  }
-  const reader = new FileReader()
-  reader.onload = () => {
-    const dataUrl = String(reader.result || '')
-    if (!dataUrl) return
-    pendingImages.value.push({
-      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      dataUrl,
-      name: file.name || 'screenshot.png',
-    })
-    focusInput()
-  }
-  reader.readAsDataURL(file)
-}
-
-function handlePaste(e: ClipboardEvent) {
-  const items = e.clipboardData?.items
-  if (!items) return
-  for (const item of items) {
-    if (item.type.startsWith('image/')) {
-      const file = item.getAsFile()
-      if (file) {
-        e.preventDefault()
-        addImageFile(file)
-      }
-    }
-  }
-}
-
-function handleFileInputChange(e: Event) {
-  const input = e.target as HTMLInputElement
-  if (!input.files) return
-  for (const file of input.files) {
-    addImageFile(file)
-  }
-  input.value = ''
-}
-
-// Only external file drags show the "drop image" overlay; in-app drags (e.g.
-// reordering selection-action chips in Settings) must not trigger it.
-function handleDragOver(e: DragEvent) {
-  isDraggingFile.value = Array.from(e.dataTransfer?.types || []).includes('Files')
-}
-
-function handleDrop(e: DragEvent) {
-  isDraggingFile.value = false
-  const files = e.dataTransfer?.files
-  if (!files) return
-  for (const file of files) {
-    if (file.type.startsWith('image/')) {
-      addImageFile(file)
-    }
-  }
-}
-
-function removePendingImage(id: string) {
-  pendingImages.value = pendingImages.value.filter((img) => img.id !== id)
-}
 
 async function handleClear() {
   stopSpeaking()
@@ -856,86 +366,6 @@ function handleInstantExpand(s: InstantSuggestion) {
   focusInput()
 }
 
-async function runCustomSlashPlugin(
-  plugin: { name: string; cmd: string; kind: 'prompt' | 'snippet'; presetId?: string; template: string; autoCopy?: boolean },
-  arg: string
-) {
-  const expanded = expandPluginTemplate(plugin.template || '', arg)
-  inputText.value = ''
-  resizeTextarea()
-
-  if (plugin.kind === 'snippet') {
-    const res: LocalToolResult = {
-      title: plugin.name,
-      subtitle: `/${plugin.cmd}`,
-      kind: 'plugin',
-      items: [
-        {
-          label: '文字片段',
-          value: expanded,
-          mono: true,
-          codeLang: expanded.includes('\n') ? 'text' : undefined,
-        },
-      ],
-      primaryCopy: expanded,
-    }
-    appendLocalToolCard(`/${plugin.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`, res)
-    if (plugin.autoCopy !== false && expanded) {
-      await handleCopy(expanded)
-      showToast(`已複製「${plugin.name}」`)
-    }
-    focusInput()
-    return
-  }
-
-  // Prompt plugin -> run on target preset via AI
-  const targetPreset = settings.value.presets.find((p) => p.id === plugin.presetId)
-  if (targetPreset) {
-    selectPreset(targetPreset.id)
-  }
-  nextTick(() => {
-    handleSend(expanded, {
-      displayContent: arg.trim() || `/${plugin.cmd}`,
-      actionLabel: plugin.name,
-    })
-  })
-}
-
-async function runExternalSlashPlugin(ext: ExternalPluginMeta, arg: string) {
-  if (ext.runtime === 'json') {
-    await runCustomSlashPlugin(
-      {
-        name: ext.name,
-        cmd: ext.cmd,
-        kind: ext.kind || 'snippet',
-        presetId: ext.presetId,
-        template: ext.template || '',
-        autoCopy: ext.autoCopy,
-      },
-      arg
-    )
-    return
-  }
-
-  const label = `/${ext.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`
-  inputText.value = ''
-  resizeTextarea()
-  if (!window.pywebview?.api?.run_external_plugin) {
-    showToast('外部 Python Plugin 需在 Sidecar 環境執行')
-    return
-  }
-  const resp = await window.pywebview.api.run_external_plugin(ext.id, arg)
-  if (resp.result) {
-    appendLocalToolCard(label, resp.result)
-    if (resp.ok && resp.result.primaryCopy) {
-      await handleCopy(resp.result.primaryCopy)
-      showToast(`已執行「${ext.name}」並複製主要結果`)
-    }
-  } else if (!resp.ok) {
-    showToast(resp.error || '外掛執行失敗')
-  }
-  focusInput()
-}
 
 async function handleReloadPlugins() {
   if (!window.pywebview?.api?.reload_plugins) return
@@ -946,119 +376,6 @@ async function handleReloadPlugins() {
   }
 }
 
-async function executeSlashPaletteItem(item: SlashPaletteItem) {
-  const arg = parsedSlash.value?.arg || ''
-  if (item.kind === 'builtin' && item.cmd === 'clear') {
-    await handleClear()
-    return
-  }
-  if (item.kind === 'web' && item.shortcut) {
-    const url = resolveShortcutUrl(item.shortcut, arg)
-    inputText.value = ''
-    resizeTextarea()
-    await openExternalUrl(url, item.shortcut.name)
-    focusInput()
-    return
-  }
-  if (item.kind === 'plugin') {
-    if (item.needsArg && !arg.trim()) {
-      inputText.value = `/${item.cmd} `
-      resizeTextarea()
-      focusInput()
-      return
-    }
-    if (item.customPlugin) {
-      await runCustomSlashPlugin(item.customPlugin, arg)
-      return
-    }
-    if (item.externalPlugin) {
-      await runExternalSlashPlugin(item.externalPlugin, arg)
-      return
-    }
-  }
-  if (item.kind === 'tool') {
-    if (item.needsArg && !arg.trim()) {
-      inputText.value = `/${item.cmd} `
-      resizeTextarea()
-      focusInput()
-      return
-    }
-    const res = await runLocalSlashCommand(item.cmd, arg)
-    if (res) {
-      const label = inputText.value.trim() || `/${item.cmd}`
-      appendLocalToolCard(label, res)
-      if (res.primaryCopy && (item.cmd === 'uuid' || item.cmd === 'calc' || item.cmd === 'pass')) {
-        await handleCopy(res.primaryCopy)
-        showToast(`已複製：${res.primaryCopy.slice(0, 32)}`)
-      }
-      inputText.value = ''
-      resizeTextarea()
-      focusInput()
-    }
-  }
-}
-
-async function tryRunSlashInput(rawInput: string): Promise<boolean> {
-  if (!rawInput.startsWith('/')) return false
-  const spaceIdx = rawInput.search(/\s/)
-  const cmd = (spaceIdx === -1 ? rawInput.slice(1) : rawInput.slice(1, spaceIdx)).toLowerCase()
-  const arg = spaceIdx === -1 ? '' : rawInput.slice(spaceIdx + 1)
-
-  if (cmd === 'clear') {
-    await handleClear()
-    return true
-  }
-
-  const exactWeb = (settings.value.webShortcuts || []).find(
-    (s) => s.keyword.toLowerCase() === cmd
-  )
-  if (exactWeb) {
-    const url = resolveShortcutUrl(exactWeb, arg)
-    inputText.value = ''
-    resizeTextarea()
-    await openExternalUrl(url, exactWeb.name)
-    focusInput()
-    return true
-  }
-
-  const exactCustom = enabledCustomPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
-  if (exactCustom) {
-    await runCustomSlashPlugin(exactCustom, arg)
-    return true
-  }
-
-  const exactExt = enabledExternalPlugins.value.find((p) => p.cmd.toLowerCase() === cmd)
-  if (exactExt) {
-    await runExternalSlashPlugin(exactExt, arg)
-    return true
-  }
-
-  const exactTool = enabledLocalTools.value.find((t) => t.cmd === cmd)
-  if (exactTool) {
-    const res = await runLocalSlashCommand(cmd, arg)
-    if (res) {
-      appendLocalToolCard(rawInput, res)
-      if (res.primaryCopy && (cmd === 'uuid' || cmd === 'calc' || cmd === 'pass')) {
-        await handleCopy(res.primaryCopy)
-        showToast(`已複製：${res.primaryCopy.slice(0, 32)}`)
-      }
-      inputText.value = ''
-      resizeTextarea()
-      focusInput()
-      return true
-    }
-  }
-
-  if (slashPaletteItems.value.length > 0) {
-    const chosen = slashPaletteItems.value[slashActiveIdx.value] || slashPaletteItems.value[0]
-    if (chosen) {
-      await executeSlashPaletteItem(chosen)
-      return true
-    }
-  }
-
-  return false
-}
 
 async function handleSend(
   prefill?: string,
@@ -1225,8 +542,7 @@ function speakLatestReply() {
 
 function handleStreamEvent(payload: StreamEventPayload) {
   if (payload.type === 'quota' && payload.quota) {
-    quotaGroups.value = payload.quota
-    lastQuotaFetchAt = Date.now()
+    setQuota(payload.quota)
     return
   }
   const pid = payload.presetId
@@ -1256,7 +572,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     warmStateByPreset[pid] = 'warm'
     scrollToBottom()
 
-    if (!isApiFastMode.value && Date.now() - lastQuotaFetchAt > 120000) {
+    if (!isApiFastMode.value && quotaAgeMs() > 120000) {
       handleRefreshQuota()
     }
 
@@ -1337,6 +653,26 @@ function handleHostAction(payload: HostActionPayload) {
     } else {
       focusInput()
     }
+    return
+  }
+  if (payload.type === 'continueSelectionResult') {
+    // From the floating result card: carry the original text + result into a chat
+    // preset so the user can ask a follow-up about it.
+    const text = (payload.text || '').trim()
+    const result = (payload.result || '').trim()
+    const chatPreset =
+      settings.value.presets.find((p) => p.id === 'casual') ||
+      settings.value.presets.find((p) => p.id !== 'translate')
+    if (chatPreset) selectPreset(chatPreset.id)
+    const label = (payload.actionName || '').trim() || '結果'
+    pendingSelection.value = [
+      text && `【原文】\n${text}`,
+      result && `【${label}】\n${result}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    showToast('已帶入原文與結果，輸入追問後送出')
+    focusInput()
     return
   }
   if (payload.type === 'selectionAction') {
@@ -1610,8 +946,7 @@ async function initBridge() {
       models.value = state.models
     }
     if (state.quota && state.quota.length > 0) {
-      quotaGroups.value = state.quota
-      lastQuotaFetchAt = Date.now()
+      setQuota(state.quota)
     }
     hotkeyError.value = state.hotkeyError
     translateHotkeyError.value = state.translateHotkeyError
@@ -1641,10 +976,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (zoomPersistTimer !== null) {
-    window.clearTimeout(zoomPersistTimer)
-    zoomPersistTimer = null
-  }
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('wheel', handleGlobalWheel)
   window.removeEventListener('click', handleWindowClick)
