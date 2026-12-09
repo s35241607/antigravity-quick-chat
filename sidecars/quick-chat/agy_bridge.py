@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from storage import get_scratch_dir
+
+log = logging.getLogger("quick-chat")
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
@@ -48,11 +51,75 @@ def find_agy_executable() -> str | None:
     return None
 
 
+AGY_CLI_DIR = Path.home() / ".gemini" / "antigravity-cli"
+AGY_UPDATE_STAMP = "last_check.timestamp"
+SELF_UPDATE_INTERVAL_S = 6 * 3600
+_self_update_lock = threading.Lock()
+
+
+def suppress_agy_auto_update() -> None:
+    """Keep agy's own auto-updater on its "checked recently" fast path.
+
+    When agy's last update check is older than 15 minutes it spawns a
+    background ``agy`` updater in a NEW console. That bypasses our
+    CREATE_NO_WINDOW, so Windows Terminal (the default console host) flashes a
+    black "Terminal" window and steals focus. Refreshing the stamp's mtime right
+    before every spawn keeps agy from doing that; ``update_agy_async`` runs the
+    update check ourselves, hidden, instead.
+    """
+    stamp = AGY_CLI_DIR / AGY_UPDATE_STAMP
+    try:
+        if AGY_CLI_DIR.is_dir():
+            stamp.touch(exist_ok=True)
+    except OSError:
+        pass
+
+
+def update_agy_async() -> None:
+    """Run ``agy update`` hidden in the background, at most every 6 hours."""
+    agy = find_agy_executable()
+    if not agy or not AGY_CLI_DIR.is_dir():
+        return
+    marker = AGY_CLI_DIR / "quick_chat_update.timestamp"
+    try:
+        if time.time() - marker.stat().st_mtime < SELF_UPDATE_INTERVAL_S:
+            return
+    except OSError:
+        pass
+
+    def _run() -> None:
+        if not _self_update_lock.acquire(blocking=False):
+            return
+        try:
+            marker.touch(exist_ok=True)
+            res = subprocess.run(
+                [agy, "update"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW,
+                startupinfo=_hidden_startupinfo(),
+            )
+            tail = (res.stdout or res.stderr or "").strip().splitlines()
+            log.info("agy update (hidden) rc=%s: %s", res.returncode, tail[-1] if tail else "")
+        except Exception as exc:
+            log.info("agy update (hidden) failed: %s", exc)
+        finally:
+            suppress_agy_auto_update()
+            _self_update_lock.release()
+
+    threading.Thread(target=_run, daemon=True, name="QuickChatAgyUpdate").start()
+
+
 def fetch_available_models() -> list[dict[str, str]]:
     agy = find_agy_executable()
     if not agy:
         return FALLBACK_MODELS
     try:
+        suppress_agy_auto_update()
         res = subprocess.run(
             [agy, "models"],
             capture_output=True,
@@ -85,6 +152,7 @@ def fetch_model_quota() -> list[dict[str, Any]]:
     if not agy:
         return []
     try:
+        suppress_agy_auto_update()
         res = subprocess.run(
             [agy, "usage", "--json"],
             capture_output=True,
@@ -136,6 +204,7 @@ def clean_conversation_async(conversation_id: str | None) -> None:
 
     def _run() -> None:
         try:
+            suppress_agy_auto_update()
             subprocess.run(
                 [agy, "conversations", "clean", "--yes", conversation_id],
                 capture_output=True,
@@ -200,6 +269,15 @@ class PresetSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+# Inline (selection action) sessions rotate: "__inline__" is a fresh, pre-initialised
+# standby agy process; when an action runs it is promoted to "__inline_run__" and a new
+# standby is spawned right away. Every action therefore starts on a clean conversation
+# (agy re-sends ~2K extra context tokens per accumulated turn) without paying the ~3.6s
+# process start-up, and the finished run is discarded.
+INLINE_STANDBY = "__inline__"
+INLINE_RUN = "__inline_run__"
+
+
 class AgyBridge:
     def __init__(
         self,
@@ -216,6 +294,7 @@ class AgyBridge:
         self._api_busy: set[str] = set()
         self._dispatching: set[str] = set()
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
+        self._inline_delta_callbacks: dict[str, Callable[[str], None]] = {}
         self._lock = threading.Lock()
         # monotonic time of the most recent agy.exe spawn; used by the hide-on-blur
         # guard to ignore console-host focus flashes during CLI start-up.
@@ -255,6 +334,10 @@ class AgyBridge:
             to_reap: list[PresetSession] = []
             with self._lock:
                 for pid, sess in list(self._sessions.items()):
+                    if pid == INLINE_STANDBY:
+                        # The single standby inline process is the selection-action fast
+                        # path; reclaiming it would bring back the ~3.6s cold start.
+                        continue
                     if not sess.busy and sess.last_activity < cutoff:
                         to_reap.append(self._sessions.pop(pid))
             for sess in to_reap:
@@ -288,6 +371,7 @@ class AgyBridge:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
 
+        suppress_agy_auto_update()
         self._last_spawn_at = time.monotonic()
         proc = subprocess.Popen(
             cmd,
@@ -359,6 +443,15 @@ class AgyBridge:
                         delta = su.get("text_delta")
                         if delta:
                             session.last_activity = time.monotonic()
+                            dcb = self._inline_delta_callbacks.get(session.current_message_id or "")
+                            if dcb is not None:
+                                try:
+                                    dcb(delta)
+                                except Exception:
+                                    pass
+                                continue
+                            if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+                                continue
                             self._emit(
                                 {
                                     "type": "delta",
@@ -385,6 +478,7 @@ class AgyBridge:
                     session.current_message_id = None
                     session.turn_start_time = 0.0
 
+                    self._inline_delta_callbacks.pop(msg_id or "", None)
                     if status == "SUCCESS":
                         usage = res.get("usage") or {}
                         resp_text = res.get("response", "")
@@ -429,6 +523,7 @@ class AgyBridge:
                 msg_id = session.current_message_id
                 session.busy = False
                 session.current_message_id = None
+                self._inline_delta_callbacks.pop(msg_id, None)
                 err_tail = "\n".join(session.stderr_lines[-5:]).strip()
                 err_final = err_tail or "背景 agy 程序意外中斷，請再試一次。"
                 cb = self._inline_callbacks.pop(msg_id, None)
@@ -736,10 +831,12 @@ class AgyBridge:
         gemini_api_key: str,
         cancel_event: threading.Event,
         on_complete: Callable[[str, str | None], None],
+        on_delta: Callable[[str], None] | None = None,
+        keep_standby: bool = True,
     ) -> None:
         """Execute a silent background AI turn for in-place text replacement without
-        touching the user's visible Quick Chat conversation history."""
-        inline_pid = "__inline__"
+        touching the user's visible Quick Chat conversation history. `on_delta`
+        receives streamed text chunks (agy path) as they arrive."""
 
         if gemini_api_key and gemini_api_key.strip():
             def _run_api() -> None:
@@ -781,44 +878,72 @@ class AgyBridge:
 
         msg_id = f"inline-{int(time.time() * 1000)}"
 
+        served: dict[str, PresetSession] = {}
+
         def _cb(resp_text: str, err: str | None) -> None:
+            # The run session is single-use: discard it once the turn is over.
+            sess = served.get("session")
+            if sess is not None:
+                self._retire_inline_run(sess)
             if not cancel_event.is_set():
                 on_complete(resp_text, err)
 
         self._inline_callbacks[msg_id] = _cb
+        if on_delta is not None:
+            def _dcb(delta: str) -> None:
+                if not cancel_event.is_set():
+                    on_delta(delta)
+
+            self._inline_delta_callbacks[msg_id] = _dcb
 
         def _dispatch_inline() -> None:
+            source = "standby"
             try:
+                stale: list[PresetSession] = []
                 with self._lock:
-                    session = self._sessions.get(inline_pid)
-                    need_new = (
-                        session is None
-                        or session.proc.poll() is not None
-                        or session.model != model
-                        or session.busy
+                    session = self._sessions.pop(INLINE_STANDBY, None)
+                    usable = (
+                        session is not None
+                        and session.proc.poll() is None
+                        and session.model == model
+                        and not session.busy
                     )
-                    if need_new:
+                    if not usable:
                         if session is not None:
-                            self._terminate_session(session, auto_clean=self._auto_clean)
-                        session = self._start_session(inline_pid, model)
-                        self._sessions[inline_pid] = session
+                            stale.append(session)
+                        session = self._start_session(INLINE_RUN, model)
+                        source = "cold-spawn"
+                    session.preset_id = INLINE_RUN
+                    previous_run = self._sessions.get(INLINE_RUN)
+                    if previous_run is not None and previous_run is not session:
+                        stale.append(previous_run)
+                    self._sessions[INLINE_RUN] = session
+                    served["session"] = session
+                log.info("inline dispatch: session=%s model=%s", source, model)
+                for old in stale:
+                    threading.Thread(
+                        target=self._terminate_session,
+                        args=(old, self._auto_clean),
+                        daemon=True,
+                        name="InlineRetire",
+                    ).start()
+                # Refill the standby right away so the next action is warm too.
+                if keep_standby:
+                    self.prewarm(INLINE_STANDBY, "", model)
 
                 if cancel_event.is_set():
                     self._inline_callbacks.pop(msg_id, None)
+                    self._inline_delta_callbacks.pop(msg_id, None)
                     return
 
                 with session.lock:
-                    if not session.first_turn_sent:
-                        payload_text = (
-                            self._build_initial_instructions(system_prompt)
-                            + f"\n\n[Inline Replacement Task]\n{prompt_text}"
-                        )
-                        session.first_turn_sent = True
-                    else:
-                        payload_text = (
-                            "[New Independent Inline Replacement Task - ignore previous turns]\n"
-                            f"{prompt_text}"
-                        )
+                    # Fresh conversation every time (rotation), so always send the
+                    # compact instructions together with the task.
+                    payload_text = (
+                        self._build_initial_instructions(system_prompt)
+                        + f"\n\n[Inline Replacement Task]\n{prompt_text}"
+                    )
+                    session.first_turn_sent = True
                     session.busy = True
                     session.current_message_id = msg_id
                     session.turn_start_time = time.perf_counter()
@@ -833,15 +958,30 @@ class AgyBridge:
                     session.proc.stdin.flush()
             except Exception as exc:
                 self._inline_callbacks.pop(msg_id, None)
+                self._inline_delta_callbacks.pop(msg_id, None)
                 if not cancel_event.is_set():
                     on_complete("", str(exc))
 
         threading.Thread(target=_dispatch_inline, daemon=True, name="InlineAgySend").start()
 
-    def cancel_inline(self) -> None:
-        self._inline_callbacks.clear()
+    def _retire_inline_run(self, session: PresetSession) -> None:
+        """Terminate a single-use inline run session once its turn has finished."""
         with self._lock:
-            session = self._sessions.pop("__inline__", None)
+            if self._sessions.get(INLINE_RUN) is session:
+                self._sessions.pop(INLINE_RUN, None)
+        threading.Thread(
+            target=self._terminate_session,
+            args=(session, self._auto_clean),
+            daemon=True,
+            name="InlineRetire",
+        ).start()
+
+    def cancel_inline(self) -> None:
+        """Abort the running inline action. The warm standby stays untouched."""
+        self._inline_callbacks.clear()
+        self._inline_delta_callbacks.clear()
+        with self._lock:
+            session = self._sessions.pop(INLINE_RUN, None)
         if session:
             self._terminate_session(session, auto_clean=self._auto_clean)
 

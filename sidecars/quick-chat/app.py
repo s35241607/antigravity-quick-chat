@@ -22,6 +22,7 @@ from agy_bridge import (
     AgyBridge,
     fetch_available_models,
     fetch_model_quota,
+    update_agy_async,
     find_agy_executable,
 )
 from hotkey import (
@@ -367,6 +368,27 @@ class QuickChatApp:
         if persist:
             self.settings = save_settings(self.settings)
         return {"ok": True, "uiZoom": z, "scaleWindowWithZoom": sw}
+
+    def _inline_prewarm_enabled(self) -> bool:
+        return bool(self.settings.get("prewarmEnabled", True)) and not (
+            self.settings.get("geminiApiKey") or ""
+        ).strip()
+
+    def _inline_model(self) -> str:
+        """Model of the first in-place selection action's preset (the one most likely to
+        run next), so the warm inline standby matches it and isn't respawned."""
+        for action in self.settings.get("selectionActions") or []:
+            if str(action.get("outputMode") or "replace").lower() == "replace":
+                preset = self._find_preset(str(action.get("presetId") or "translate"))
+                model = preset.get("model")
+                if model:
+                    return str(model)
+                break
+        return str(self.settings.get("defaultModel", "gemini-4-hydrogen-low"))
+
+    def prewarm_inline(self) -> None:
+        if self._inline_prewarm_enabled():
+            self.bridge.prewarm("__inline__", "", self._inline_model())
 
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         if preset_id:
@@ -833,10 +855,38 @@ class QuickChatApp:
             self._inline_cancel = cancel_ev
 
             self.selection_tooltip.show_busy(action_name)
+            t_action = time.perf_counter()
+            timing: dict[str, float] = {}
+            streamed: list[str] = []
+            last_push = [0.0]
+
+            def _on_delta(delta: str) -> None:
+                if cancel_ev.is_set():
+                    return
+                now = time.perf_counter()
+                timing.setdefault("first", now - t_action)
+                streamed.append(delta)
+                # Read-only target: show the answer growing inside the tooltip instead
+                # of waiting for the final result (throttled to keep WinForms calm).
+                if not in_place and now - last_push[0] >= 0.08:
+                    partial = "".join(streamed).strip()
+                    if partial:
+                        last_push[0] = now
+                        self.selection_tooltip.show_result(action_name, partial)
 
             def _on_done(resp_text: str, err: str | None) -> None:
                 if cancel_ev.is_set():
                     return
+                if self._inline_cancel is cancel_ev:
+                    # Finished: closing the tooltip from now on must not cancel anything.
+                    self._inline_cancel = None
+                first = timing.get("first")
+                log.info(
+                    "inline timing [%s]: first_token=%s done=%.2fs",
+                    action_name,
+                    f"{first:.2f}s" if first is not None else "n/a",
+                    time.perf_counter() - t_action,
+                )
                 if err:
                     log.warning("inline replace failed: %s", err)
                     self.selection_tooltip.show_error(err)
@@ -864,6 +914,8 @@ class QuickChatApp:
                 gemini_api_key=api_key,
                 cancel_event=cancel_ev,
                 on_complete=_on_done,
+                on_delta=_on_delta,
+                keep_standby=self._inline_prewarm_enabled(),
             )
             return
 
@@ -900,6 +952,10 @@ class QuickChatApp:
         threading.Thread(target=_run, daemon=True, name="TooltipCustomAction").start()
 
     def _on_tooltip_dismiss(self, restore_prev: bool) -> None:
+        # Closing the tooltip while a result is still streaming in aborts that run, so
+        # late chunks can't pop the tooltip back up.
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
         was_auto = self._auto_selected_text
         self._auto_selected_text = False
         if restore_prev and self._prev_hwnd:
@@ -909,6 +965,7 @@ class QuickChatApp:
 
     def trigger_selection_translate(self) -> None:
         log.info("selection action triggered")
+        t_hotkey = time.perf_counter()
         own_hwnd = self._get_native_hwnd()
         fg_hwnd, fg_pid = get_foreground_info()
         if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
@@ -959,14 +1016,14 @@ class QuickChatApp:
         mode = self.settings.get("selectionActionMode", "tooltip")
 
         if mode == "tooltip" and text:
-            # Prewarm background inline agy process while user picks an action
-            if self.settings.get("prewarmEnabled", True) and not (self.settings.get("geminiApiKey") or "").strip():
-                model = self.settings.get("defaultModel", "gemini-4-hydrogen-low")
-                self.bridge.prewarm("__inline__", "", model)
+            # Make sure the inline standby process is warm while the user picks an action
+            # (no-op when it already is).
+            self.prewarm_inline()
             actions = self.settings.get("selectionActions") or []
             skin = str(self.settings.get("theme") or "midnight")
             zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
             if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
+                log.info("selection tooltip shown after %.0fms", (time.perf_counter() - t_hotkey) * 1000)
                 return
 
         if not text:
@@ -1088,6 +1145,7 @@ class QuickChatApp:
         def _load_models_and_quota() -> None:
             self.models = fetch_available_models()
             self.refresh_quota()
+            update_agy_async()
 
         threading.Thread(target=_load_models_and_quota, daemon=True, name="QuickChatModels").start()
 
@@ -1150,6 +1208,8 @@ class QuickChatApp:
                 self.settings.get("presets", [{}])[0].get("id", "translate")
             )
             self.prewarm_preset(active_id)
+            # Selection actions get their own always-warm standby agy process.
+            self.prewarm_inline()
             if self.show_on_start:
                 self.visible = True
                 self._last_shown_at = time.monotonic()
