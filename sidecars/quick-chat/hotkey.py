@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import math
 import os
 import subprocess
 import threading
@@ -12,7 +13,10 @@ from typing import Callable
 
 log = logging.getLogger("quick-chat")
 
-user32 = ctypes.windll.user32
+# Private user32 instance: argtypes declared below must not leak into the shared
+# ctypes.windll.user32 that pywebview uses (e.g. its window.move passes None to
+# SetWindowPos, which our c_ssize_t hWndInsertAfter declaration would reject).
+user32 = ctypes.WinDLL("user32")
 kernel32 = ctypes.windll.kernel32
 shell32 = getattr(ctypes.windll, "shell32", None)
 dwmapi = getattr(ctypes.windll, "dwmapi", None)
@@ -135,6 +139,10 @@ user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
@@ -428,13 +436,31 @@ def _release_modifiers() -> None:
         user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
 
 
+_HOTKEY_MODIFIER_VKS = (VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN)
+
+
+def _wait_modifiers_released(max_wait_s: float = 0.18) -> bool:
+    """Poll until the user physically lets go of the hotkey modifiers (Alt/Shift/Ctrl/Win)
+    so our synthetic Ctrl+C isn't seen as Ctrl+Alt+C. Returns True if all were released."""
+    deadline = time.monotonic() + max_wait_s
+    while True:
+        held = any(int(user32.GetAsyncKeyState(vk)) & 0x8000 for vk in _HOTKEY_MODIFIER_VKS)
+        if not held:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+
+
 def _send_ctrl_c_and_read(timeout_s: float = 0.22) -> str:
     seq_before = int(user32.GetClipboardSequenceNumber())
-    user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    user32.keybd_event(ord("C"), 0, 0, 0)
+    scan_ctrl = int(user32.MapVirtualKeyW(VK_CONTROL, 0))
+    scan_c = int(user32.MapVirtualKeyW(ord("C"), 0))
+    user32.keybd_event(VK_CONTROL, scan_ctrl, 0, 0)
+    user32.keybd_event(ord("C"), scan_c, 0, 0)
     time.sleep(0.02)
-    user32.keybd_event(ord("C"), 0, KEYEVENTF_KEYUP, 0)
-    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    user32.keybd_event(ord("C"), scan_c, KEYEVENTF_KEYUP, 0)
+    user32.keybd_event(VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP, 0)
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -490,12 +516,17 @@ def capture_selected_text(
     and returns (captured_text, auto_selected)."""
     prev_text = get_clipboard_text()
 
-    # Small pause & ensure modifiers from hotkey (e.g. Alt+E / Alt+Q) are released
-    time.sleep(0.05)
+    # Wait for the hotkey's physical modifiers (e.g. Alt+E / Alt+Q) to come up, then
+    # force-release any still reported down.
+    released = _wait_modifiers_released(0.18)
     _release_modifiers()
-    time.sleep(0.03)
+    time.sleep(0.03 if released else 0.05)
 
-    captured = _send_ctrl_c_and_read(timeout_s=0.16 if fallback_to_start else 0.35)
+    # Chromium with many tabs (plus a concurrent cross-process UIA probe) can take well
+    # over 160ms to service Ctrl+C. The loop returns as soon as the clipboard changes,
+    # so a longer ceiling costs nothing for fast apps — and timing out too early makes
+    # the fallback auto-select the (empty) input box instead.
+    captured = _send_ctrl_c_and_read(timeout_s=0.35)
     auto_selected = False
 
     if not captured and fallback_to_start:
@@ -820,9 +851,18 @@ def get_window_dpi(hwnd: int) -> int:
     return 96
 
 
-def get_selection_anchor(fg_hwnd: int = 0) -> dict[str, int]:
+def get_selection_anchor(
+    fg_hwnd: int = 0,
+    text_rect: tuple[int, int, int, int] | None = None,
+) -> dict[str, int]:
     """Locate the best screen anchor point near the active text box / caret / cursor,
-    along with the monitor work area and DPI for placing a floating tooltip toolbar."""
+    along with the monitor work area and DPI for placing a floating tooltip toolbar.
+
+    `text_rect` (left, top, right, bottom) is an optional UI Automation rect of the
+    selection / caret (see `probe_focused_text`). It is used when the app has no real
+    Win32 caret (Chromium, Electron, Qt, WPF), so the toolbar lands next to the text
+    instead of the mouse cursor. The result's "caret" key is 1 when a Win32 caret or
+    `text_rect` was used."""
     cur_pt = wintypes.POINT(0, 0)
     user32.GetCursorPos(ctypes.byref(cur_pt))
     anchor_x = int(cur_pt.x)
@@ -879,6 +919,20 @@ def get_selection_anchor(fg_hwnd: int = 0) -> dict[str, int]:
                                 anchor_x = int((focus_rect.left + focus_rect.right) // 2)
                                 anchor_top = int(focus_rect.top)
                                 anchor_bottom = int(focus_rect.bottom)
+
+            # 3. UI Automation selection / caret rect (virtualized-caret apps).
+            if not used_caret and text_rect:
+                l, t, r, b = (int(v) for v in text_rect)
+                in_win = not has_win_rect or (
+                    win_rect.left - 20 <= l <= win_rect.right + 20
+                    and win_rect.top - 20 <= t <= win_rect.bottom + 20
+                    and b <= win_rect.bottom + 20
+                )
+                if r >= l and b > t and in_win:
+                    anchor_x = int((l + r) // 2)
+                    anchor_top = t
+                    anchor_bottom = b
+                    used_caret = True
         except Exception:
             pass
 
@@ -907,6 +961,7 @@ def get_selection_anchor(fg_hwnd: int = 0) -> dict[str, int]:
         "workRight": work_right,
         "workBottom": work_bottom,
         "dpi": dpi,
+        "caret": 1 if used_caret else 0,
     }
 
 
@@ -929,7 +984,32 @@ def has_win32_caret(fg_hwnd: int) -> bool:
         return False
 
 
-def _uia_focus_state() -> str:
+def _uia_rect_tuple(rect: object) -> tuple[int, int, int, int] | None:
+    try:
+        x, y, w, h = float(rect.X), float(rect.Y), float(rect.Width), float(rect.Height)  # type: ignore[attr-defined]
+    except Exception:
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)) or w < 0 or h <= 0:
+        return None
+    return (int(round(x)), int(round(y)), int(round(x + w)), int(round(y + h)))
+
+
+def _union_rects(rects: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int] | None:
+    if not rects:
+        return None
+    # Anchor to the first line of a multi-line selection horizontally, but keep the
+    # full vertical span so the toolbar never covers the selected text.
+    first = rects[0]
+    top = min(r[1] for r in rects)
+    bottom = max(r[3] for r in rects)
+    if len(rects) == 1:
+        return (first[0], top, first[2], bottom)
+    left = min(r[0] for r in rects)
+    right = max(r[2] for r in rects)
+    return (left, top, right, bottom)
+
+
+def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
     import clr  # type: ignore
 
     clr.AddReference("UIAutomationClient, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35")
@@ -940,10 +1020,11 @@ def _uia_focus_state() -> str:
         TextPattern,
         ValuePattern,
     )
+    from System.Windows.Automation.Text import TextUnit  # type: ignore
 
     el = AutomationElement.FocusedElement
     if el is None:
-        return "unknown"
+        return "unknown", None
 
     editable = False
     has_value, vp = el.TryGetCurrentPattern(ValuePattern.Pattern, None)
@@ -951,18 +1032,76 @@ def _uia_focus_state() -> str:
         editable = not bool(vp.Current.IsReadOnly)
     elif el.Current.ControlType == ControlType.Edit:
         editable = True
-    if not editable:
-        return "readonly"
 
+    selected = ""
+    rect: tuple[int, int, int, int] | None = None
     has_text, tp = el.TryGetCurrentPattern(TextPattern.Pattern, None)
+    text_ok = False
     if has_text and tp is not None:
         try:
             ranges = tp.GetSelection()
-            selected = "".join(str(r.GetText(-1) or "") for r in ranges) if ranges else ""
-            return "editable" if selected.strip() else "edit-no-selection"
+            text_ok = True
+            if ranges:
+                selected = "".join(str(r.GetText(-1) or "") for r in ranges)
+                line_rects: list[tuple[int, int, int, int]] = []
+                for r in ranges:
+                    for br in r.GetBoundingRectangles() or []:
+                        t = _uia_rect_tuple(br)
+                        if t:
+                            line_rects.append(t)
+                rect = _union_rects(line_rects)
+                if rect is None and editable:
+                    # Degenerate range = bare caret: widen to one character for a rect.
+                    probe = ranges[0].Clone()
+                    probe.ExpandToEnclosingUnit(TextUnit.Character)
+                    caret_rects = [t for t in (_uia_rect_tuple(br) for br in probe.GetBoundingRectangles() or []) if t]
+                    if caret_rects:
+                        c = caret_rects[0]
+                        rect = (c[0], c[1], c[0] + 1, c[3])
         except Exception:
-            pass
-    return "editable"
+            text_ok = False
+
+    if rect is None and editable:
+        # No text geometry: fall back to the focused box itself when it is a
+        # reasonably small control (not a whole document / web view).
+        box = _uia_rect_tuple(el.Current.BoundingRectangle)
+        if box and (box[3] - box[1]) <= 240:
+            rect = box
+
+    if not editable:
+        state = "readonly"
+    elif text_ok:
+        state = "editable" if selected.strip() else "edit-no-selection"
+    else:
+        state = "editable"
+    if state == "readonly" and not selected.strip():
+        rect = None
+    return state, rect
+
+
+def _uia_focus_state() -> str:
+    return _uia_focus_probe()[0]
+
+
+def probe_focused_text(timeout_s: float = 0.6) -> dict[str, object]:
+    """Single UI Automation pass over the focused element, bounded by `timeout_s`.
+    Returns {"state": <see detect_focused_text_state>, "rect": (l, t, r, b) | None},
+    where rect is the screen rect of the selection (or the caret / focused edit box)
+    for anchoring the floating toolbar. Must run before anything steals focus."""
+    result: dict[str, object] = {"state": "unknown", "rect": None}
+
+    def _probe() -> None:
+        try:
+            state, rect = _uia_focus_probe()
+            result["state"] = state
+            result["rect"] = rect
+        except Exception as exc:
+            log.debug("UIA focus probe failed: %s", exc)
+
+    t = threading.Thread(target=_probe, daemon=True, name="UiaFocusProbe")
+    t.start()
+    t.join(timeout_s)
+    return dict(result)
 
 
 def detect_focused_text_state(timeout_s: float = 0.6) -> str:
@@ -973,18 +1112,7 @@ def detect_focused_text_state(timeout_s: float = 0.6) -> str:
     - "readonly": focus is read-only content (web page text, document viewer, label)
     - "unknown": UIA unavailable or timed out
     Must run before anything steals focus (e.g. the floating tooltip)."""
-    result = ["unknown"]
-
-    def _probe() -> None:
-        try:
-            result[0] = _uia_focus_state()
-        except Exception as exc:
-            log.debug("UIA focus probe failed: %s", exc)
-
-    t = threading.Thread(target=_probe, daemon=True, name="UiaFocusProbe")
-    t.start()
-    t.join(timeout_s)
-    return result[0]
+    return str(probe_focused_text(timeout_s)["state"])
 
 
 def resize_window_centered(

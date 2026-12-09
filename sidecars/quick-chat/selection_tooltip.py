@@ -171,8 +171,12 @@ class FloatingSelectionTooltip:
         on_cancel_busy: Callable[[], None] | None = None,
         on_copy_result: Callable[[str], None] | None = None,
         on_paste_result: Callable[[str], None] | None = None,
+        should_ignore_blur: Callable[[int, int], bool] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
+        # (fg_hwnd, fg_pid) -> True when the new foreground is a transient focus thief
+        # (e.g. the console window flashed by a background agy.exe start-up).
+        self._should_ignore_blur = should_ignore_blur
         self._on_select_action = on_select_action
         self._on_custom = on_custom
         self._on_dismiss = on_dismiss
@@ -447,9 +451,19 @@ class FloatingSelectionTooltip:
                         tip_hwnd = int(self._form.Handle.ToInt64())
                 except Exception:
                     pass
-                fg_hwnd, _ = get_foreground_info()
+                fg_hwnd, fg_pid = get_foreground_info()
                 if tip_hwnd and fg_hwnd == tip_hwnd:
                     return
+                if fg_hwnd and self._should_ignore_blur is not None:
+                    try:
+                        ignore = bool(self._should_ignore_blur(fg_hwnd, fg_pid))
+                    except Exception:
+                        ignore = False
+                    if ignore:
+                        log.info("tooltip ignored blur: transient focus thief (pid=%s)", fg_pid)
+                        if tip_hwnd and self._visible:
+                            force_foreground("", always_on_top=True, hwnd=tip_hwnd)
+                        return
                 self.hide(restore_prev=False)
 
             threading.Thread(target=_check_blur, daemon=True, name="TooltipBlurCheck").start()

@@ -34,6 +34,7 @@ from hotkey import (
     collapse_selection_to_end,
     copy_to_clipboard,
     detect_focused_text_state,
+    probe_focused_text,
     force_foreground,
     describe_window,
     get_foreground_info,
@@ -240,6 +241,9 @@ class QuickChatApp:
             on_cancel_busy=self._on_tooltip_cancel_busy,
             on_copy_result=copy_to_clipboard,
             on_paste_result=self._paste_tooltip_result,
+            should_ignore_blur=lambda hwnd, pid: self._is_agy_related_window(
+                pid, describe_window(hwnd, pid)
+            ),
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
@@ -914,11 +918,11 @@ class QuickChatApp:
         self._selection_anchor_pt = anchor_pt
         # Probe (via UI Automation) whether the selection lives in an editable box while
         # Ctrl+C runs, before the tooltip takes focus.
-        probe = {"state": "unknown"}
+        probe: dict[str, Any] = {"state": "unknown", "rect": None}
         caret = has_win32_caret(self._prev_hwnd)
 
         def _probe() -> None:
-            probe["state"] = detect_focused_text_state(0.6)
+            probe.update(probe_focused_text(0.6))
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
         probe_thread.start()
@@ -930,6 +934,20 @@ class QuickChatApp:
         self._auto_selected_text = auto_selected
         probe_thread.join(0.7)
         state = probe["state"]
+        # Apps without a real Win32 caret (Chromium, Electron, Qt, WPF): anchor to the
+        # UIA selection / caret rect instead of the mouse cursor. Skip it when the
+        # copied text came from elsewhere (mouse selection while the input box keeps
+        # keyboard focus) — the cursor is the better hint there.
+        uia_rect = probe.get("rect")
+        if (
+            uia_rect
+            and not anchor.get("caret")
+            and not (state == "edit-no-selection" and not auto_selected)
+        ):
+            anchor = get_selection_anchor(self._prev_hwnd, text_rect=uia_rect)
+            anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+            self._selection_anchor_pt = anchor_pt
+            log.info("selection anchor from UIA rect %s (caret=%s)", uia_rect, anchor.get("caret"))
         self._selection_in_place = bool(
             auto_selected or state == "editable" or (state == "unknown" and caret)
         )
