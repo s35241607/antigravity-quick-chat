@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import {
   X,
   Plus,
@@ -410,49 +410,181 @@ function deleteSelectionAction(id: string) {
 }
 
 // Drag-to-reorder for selection action chips (order = 1-9 quick keys).
-const dragActionId = ref<string | null>(null)
-const dropTarget = ref<{ id: string; before: boolean } | null>(null)
-
-function onActionDragStart(e: DragEvent, id: string) {
-  dragActionId.value = id
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', id)
-  }
+// Pointer-based (not native HTML5 DnD): the chip lifts into a floating ghost that
+// follows the pointer while the others slide out of the way live (FLIP via
+// TransitionGroup), leaving a dashed slot where it will land. All geometry uses
+// offsetLeft/offsetTop in the bar's own CSS pixels, so it stays correct under the
+// root `zoom` and ignores in-flight FLIP transforms (no swap jitter).
+interface ChipSortState {
+  id: string
+  pointerId: number
+  startX: number
+  startY: number
+  active: boolean
+  settling: boolean
+  grabX: number
+  grabY: number
+  x: number
+  y: number
+  w: number
 }
 
-function onActionDragOver(e: DragEvent, id: string) {
-  if (!dragActionId.value) return
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  if (id === dragActionId.value) {
-    dropTarget.value = null
-    return
-  }
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  dropTarget.value = { id, before: e.clientX < rect.left + rect.width / 2 }
+const actionBarEl = ref<HTMLElement | null>(null)
+const chipEls = new Map<string, HTMLElement>()
+const chipSort = ref<ChipSortState | null>(null)
+let suppressChipClick = false
+let settleTimer: number | undefined
+
+const sortingActionIndex = computed(() =>
+  chipSort.value ? draft.value.selectionActions.findIndex((a) => a.id === chipSort.value!.id) : -1,
+)
+const sortingAction = computed(() =>
+  sortingActionIndex.value >= 0 ? draft.value.selectionActions[sortingActionIndex.value] : null,
+)
+
+function setChipEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) chipEls.set(id, el)
+  else chipEls.delete(id)
 }
 
-function onActionDrop() {
-  const fromId = dragActionId.value
-  const target = dropTarget.value
-  endActionDrag()
-  if (!fromId || !target) return
+function toBarPoint(e: PointerEvent): { x: number; y: number } | null {
+  const bar = actionBarEl.value
+  if (!bar) return null
+  const rect = bar.getBoundingClientRect()
+  const scale = bar.offsetWidth ? rect.width / bar.offsetWidth : 1
+  return { x: (e.clientX - rect.left) / scale, y: (e.clientY - rect.top) / scale }
+}
+
+function onChipPointerDown(e: PointerEvent, id: string) {
+  if (e.button !== 0 || chipSort.value?.settling) return
+  if ((e.target as HTMLElement).closest('.chip-remove')) return
+  const p = toBarPoint(e)
+  if (!p) return
+  window.clearTimeout(settleTimer)
+  chipSort.value = {
+    id, pointerId: e.pointerId, startX: p.x, startY: p.y,
+    active: false, settling: false, grabX: 0, grabY: 0, x: 0, y: 0, w: 0,
+  }
+  window.addEventListener('pointermove', onChipPointerMove)
+  window.addEventListener('pointerup', onChipPointerUp)
+  window.addEventListener('pointercancel', onChipPointerCancel)
+}
+
+function onChipPointerMove(e: PointerEvent) {
+  const st = chipSort.value
+  if (!st || e.pointerId !== st.pointerId || st.settling) return
+  const p = toBarPoint(e)
+  if (!p) return
+  if (!st.active) {
+    if (Math.hypot(p.x - st.startX, p.y - st.startY) < 4) return
+    const el = chipEls.get(st.id)
+    if (!el) return
+    st.active = true
+    st.w = el.offsetWidth
+    st.grabX = st.startX - el.offsetLeft
+    st.grabY = st.startY - el.offsetTop
+  }
+  e.preventDefault()
+  st.x = p.x - st.grabX
+  st.y = p.y - st.grabY
+  reorderUnderPointer(st, p)
+}
+
+// Hit-test with the pointer itself (not the ghost's centre): wherever the user grabbed
+// the chip, the slot follows the cursor. Positions are final layout offsets, so
+// in-flight FLIP transforms never cause a swap back-and-forth.
+function reorderUnderPointer(st: ChipSortState, p: { x: number; y: number }) {
   const list = draft.value.selectionActions
-  const from = list.findIndex((a) => a.id === fromId)
+  const from = list.findIndex((a) => a.id === st.id)
   if (from === -1) return
-  const [moved] = list.splice(from, 1)
-  const to = list.findIndex((a) => a.id === target.id)
-  if (to === -1) {
-    list.splice(from, 0, moved)
-    return
+  let to = -1
+  let first: { idx: number; left: number } | null = null
+  let last: { idx: number; right: number } | null = null
+  for (let i = 0; i < list.length; i++) {
+    const el = chipEls.get(list[i].id)
+    if (!el) continue
+    const top = el.offsetTop
+    if (p.y < top - 6 || p.y > top + el.offsetHeight + 6) continue
+    const left = el.offsetLeft
+    const right = left + el.offsetWidth
+    if (!first || left < first.left) first = { idx: i, left }
+    if (!last || right > last.right) last = { idx: i, right }
+    if (i === from) {
+      if (p.x >= left && p.x <= right) return
+      continue
+    }
+    if (p.x >= left && p.x <= right) {
+      const before = p.x < left + el.offsetWidth / 2
+      to = before ? (i < from ? i : i - 1) : i < from ? i + 1 : i
+      break
+    }
   }
-  list.splice(target.before ? to : to + 1, 0, moved)
+  if (to === -1 && first && p.x < first.left) to = first.idx <= from ? first.idx : first.idx - 1
+  if (to === -1 && last && p.x > last.right) to = last.idx >= from ? last.idx : last.idx + 1
+  if (to === -1 || to === from) return
+  const [moved] = list.splice(from, 1)
+  list.splice(to, 0, moved)
 }
 
-function endActionDrag() {
-  dragActionId.value = null
-  dropTarget.value = null
+function onChipPointerUp(e: PointerEvent) {
+  const st = chipSort.value
+  if (!st || e.pointerId !== st.pointerId) return
+  detachChipListeners()
+  if (!st.active) {
+    chipSort.value = null
+    return
+  }
+  // Fast flicks may deliver the final position only with pointerup.
+  const p = toBarPoint(e)
+  if (p) {
+    st.x = p.x - st.grabX
+    st.y = p.y - st.grabY
+    reorderUnderPointer(st, p)
+  }
+  // Swallow the click that follows a drag so it doesn't count as a chip click.
+  suppressChipClick = true
+  window.setTimeout(() => (suppressChipClick = false), 0)
+  selectedActionId.value = st.id
+  // Glide the ghost into its slot, then drop it.
+  const el = chipEls.get(st.id)
+  st.settling = true
+  if (el) {
+    st.x = el.offsetLeft
+    st.y = el.offsetTop
+  }
+  settleTimer = window.setTimeout(() => (chipSort.value = null), 170)
 }
+
+function onChipPointerCancel() {
+  detachChipListeners()
+  chipSort.value = null
+}
+
+function onChipClickCapture(e: MouseEvent) {
+  if (!suppressChipClick) return
+  e.stopPropagation()
+  e.preventDefault()
+}
+
+function detachChipListeners() {
+  window.removeEventListener('pointermove', onChipPointerMove)
+  window.removeEventListener('pointerup', onChipPointerUp)
+  window.removeEventListener('pointercancel', onChipPointerCancel)
+}
+
+function moveSelectionAction(id: string, delta: number) {
+  const list = draft.value.selectionActions
+  const from = list.findIndex((a) => a.id === id)
+  const to = from + delta
+  if (from === -1 || to < 0 || to >= list.length) return
+  const [moved] = list.splice(from, 1)
+  list.splice(to, 0, moved)
+}
+
+onBeforeUnmount(() => {
+  detachChipListeners()
+  window.clearTimeout(settleTimer)
+})
 
 function handleSave() {
   emit('save', JSON.parse(JSON.stringify(draft.value)))
@@ -1173,42 +1305,56 @@ function handleSave() {
               </button>
             </div>
 
-            <div class="chip-bar" @dragend="endActionDrag">
+            <div
+              ref="actionBarEl"
+              class="chip-bar action-bar"
+              :class="{ sorting: chipSort?.active }"
+              @click.capture="onChipClickCapture"
+            >
+              <TransitionGroup name="chip-move">
+                <div
+                  v-for="(act, idx) in draft.selectionActions"
+                  :key="act.id"
+                  :ref="(el) => setChipEl(act.id, el)"
+                  class="chip-wrap"
+                  :class="{ placeholder: chipSort?.active && chipSort.id === act.id }"
+                  title="拖曳或 Alt+←/→ 調整順序（對應快捷數字鍵）"
+                  @pointerdown="onChipPointerDown($event, act.id)"
+                >
+                  <button
+                    type="button"
+                    class="entity-chip draggable"
+                    :class="{ active: act.id === selectedActionId }"
+                    @click="selectedActionId = act.id"
+                    @keydown.alt.left.prevent="moveSelectionAction(act.id, -1)"
+                    @keydown.alt.right.prevent="moveSelectionAction(act.id, 1)"
+                  >
+                    <span class="act-idx">{{ idx + 1 }}</span>
+                    <span>{{ act.name || '未命名' }}</span>
+                  </button>
+                  <button
+                    v-if="draft.selectionActions.length > 1"
+                    type="button"
+                    class="chip-remove"
+                    :title="`刪除「${act.name || '未命名'}」`"
+                    :aria-label="`刪除「${act.name || '未命名'}」`"
+                    @click.stop="deleteSelectionAction(act.id)"
+                  >
+                    <X :size="10" />
+                  </button>
+                </div>
+              </TransitionGroup>
               <div
-                v-for="(act, idx) in draft.selectionActions"
-                :key="act.id"
-                class="chip-wrap"
-                :class="{
-                  dragging: dragActionId === act.id,
-                  'drop-before': dropTarget?.id === act.id && dropTarget.before,
-                  'drop-after': dropTarget?.id === act.id && !dropTarget.before,
-                }"
-                draggable="true"
-                title="拖曳可調整順序（對應快捷數字鍵）"
-                @dragstart="onActionDragStart($event, act.id)"
-                @dragover.prevent="onActionDragOver($event, act.id)"
-                @drop.prevent="onActionDrop"
+                v-if="chipSort?.active && sortingAction"
+                class="chip-ghost"
+                :class="{ settling: chipSort.settling }"
+                :style="{ transform: `translate(${chipSort.x}px, ${chipSort.y}px)`, width: `${chipSort.w}px` }"
+                aria-hidden="true"
               >
-                <button
-                  type="button"
-                  class="entity-chip draggable"
-                  :class="{ active: act.id === selectedActionId }"
-                  @click="selectedActionId = act.id"
-                >
-                  <span class="act-idx">{{ idx + 1 }}</span>
-                  <span>{{ act.name || '未命名' }}</span>
-                </button>
-                <button
-                  v-if="draft.selectionActions.length > 1"
-                  type="button"
-                  class="chip-remove"
-                  :title="`刪除「${act.name || '未命名'}」`"
-                  :aria-label="`刪除「${act.name || '未命名'}」`"
-                  draggable="false"
-                  @click.stop="deleteSelectionAction(act.id)"
-                >
-                  <X :size="10" />
-                </button>
+                <span class="entity-chip draggable active">
+                  <span class="act-idx">{{ sortingActionIndex + 1 }}</span>
+                  <span>{{ sortingAction.name || '未命名' }}</span>
+                </span>
               </div>
               <button type="button" class="entity-chip add" @click="addSelectionAction">
                 <Plus :size="12" />
@@ -2250,32 +2396,86 @@ function handleSave() {
 }
 
 /* Draggable selection-action chips */
+.action-bar {
+  position: relative;
+}
+
+.action-bar.sorting,
+.action-bar.sorting .entity-chip {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .chip-wrap {
   position: relative;
   display: inline-flex;
   flex-shrink: 0;
   border-radius: 8px;
-  transition: opacity 0.12s ease, box-shadow 0.12s ease;
+  touch-action: none;
 }
 
-.chip-wrap.dragging {
-  opacity: 0.4;
+/* Others slide aside while sorting (FLIP move transition). */
+.chip-move-move {
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.chip-wrap.drop-before {
-  box-shadow: -3px 0 0 0 var(--skin-accent);
+/* Landing slot left behind by the lifted chip. */
+.chip-wrap.placeholder > * {
+  visibility: hidden;
 }
 
-.chip-wrap.drop-after {
-  box-shadow: 3px 0 0 0 var(--skin-accent);
+.chip-wrap.placeholder::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  border: 1px dashed var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.chip-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: inline-flex;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.chip-ghost .entity-chip {
+  width: 100%;
+  /* Opaque lift: accent tint layered over the elevated surface so chips beneath
+     never show through the translucent active background. */
+  background: linear-gradient(var(--skin-accent-soft), var(--skin-accent-soft)), var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  transform: scale(1.06);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.chip-ghost.settling {
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chip-ghost.settling .entity-chip {
+  transform: scale(1);
+  box-shadow: none;
 }
 
 .entity-chip.draggable {
   cursor: grab;
 }
 
-.entity-chip.draggable:active {
-  cursor: grabbing;
+.action-bar.sorting .chip-remove {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip-move-move,
+  .chip-ghost.settling,
+  .chip-ghost .entity-chip {
+    transition: none;
+  }
 }
 
 .chip-remove {
@@ -2308,10 +2508,6 @@ function handleSave() {
   color: var(--danger);
   border-color: var(--danger);
   background: var(--danger-soft);
-}
-
-.chip-wrap.dragging .chip-remove {
-  display: none;
 }
 
 .chip-hint {
