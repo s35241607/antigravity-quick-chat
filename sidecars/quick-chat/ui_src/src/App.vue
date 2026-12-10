@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
@@ -9,7 +10,11 @@ import {
   Eraser,
   ExternalLink,
   Globe,
-  ImagePlus,
+  FileAudio,
+  FileCode2,
+  FileText,
+  FileVideo,
+  Paperclip,
   Minus,
   Moon,
   Palette,
@@ -26,11 +31,17 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import MessageBubble from './components/MessageBubble.vue'
+import ThemeSkinCard from './components/ThemeSkinCard.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import { DEFAULT_MODELS, DEFAULT_SETTINGS } from './defaults'
-import { useImageAttachments } from './composables/useImageAttachments'
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_KIND_LABEL,
+  formatBytes,
+  useImageAttachments,
+} from './composables/useImageAttachments'
 import { useQuota } from './composables/useQuota'
 import { useSlashCommands } from './composables/useSlashCommands'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
@@ -44,6 +55,7 @@ import {
   type ChatMessage,
   type ExternalPluginMeta,
   type HostActionPayload,
+  type ImageAttachment,
   type InstantSuggestion,
   type LocalToolResult,
   type ModelOption,
@@ -92,6 +104,8 @@ const translateHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
 const toastText = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
+// True when the user scrolled up away from the latest message (shows 回到最新).
+const awayFromBottom = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const activePreset = computed<Preset>(() => {
@@ -244,6 +258,25 @@ watch(
   { immediate: true }
 )
 
+function handleChatScroll() {
+  const el = chatScrollRef.value
+  if (!el) return
+  awayFromBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight > 140
+}
+
+// Content can shrink or change without a scroll event (regenerate, clear,
+// switching preset), so re-check whether the jump button is still needed.
+watch(
+  () => [activePreset.value.id, currentMessages.value.length],
+  () => nextTick(handleChatScroll)
+)
+
+function jumpToLatest() {
+  const el = chatScrollRef.value
+  if (!el) return
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
+
 function scrollToBottom(force = false) {
   nextTick(() => {
     const el = chatScrollRef.value
@@ -252,6 +285,7 @@ function scrollToBottom(force = false) {
     if (force || nearBottom) {
       el.scrollTop = el.scrollHeight
     }
+    handleChatScroll()
   })
 }
 
@@ -380,10 +414,10 @@ async function handleReloadPlugins() {
 
 async function handleSend(
   prefill?: string,
-  options?: { displayContent?: string; actionLabel?: string }
+  options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[] }
 ) {
   const rawInput = (prefill !== undefined ? prefill : inputText.value).trim()
-  const attached = prefill !== undefined ? [] : [...pendingImages.value]
+  const attached = prefill !== undefined ? [...(options?.images ?? [])] : [...pendingImages.value]
 
   if (!rawInput && attached.length === 0) return
 
@@ -423,7 +457,13 @@ async function handleSend(
 
   const effectiveText =
     promptToSend ||
-    (pid === 'translate' ? '請辨識並翻譯這張圖片中的所有文字。' : '請說明這張圖片的內容。')
+    (attached.every((a) => (a.kind ?? 'image') === 'image')
+      ? pid === 'translate'
+        ? '請辨識並翻譯這張圖片中的所有文字。'
+        : '請說明這張圖片的內容。'
+      : pid === 'translate'
+        ? '請翻譯附加檔案的內容。'
+        : '請閱讀附加的檔案並整理重點。')
 
   // Save to per-preset prompt history for Up-arrow recall
   if (rawInput && prefill === undefined) {
@@ -445,6 +485,7 @@ async function handleSend(
     actionLabel,
     images: attached.length ? attached : undefined,
     timestamp: Date.now(),
+    request: { prompt: effectiveText, images: attached.length ? attached : undefined },
   }
   const assistantMsgId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const assistantMsg: ChatMessage = {
@@ -747,6 +788,41 @@ function handleTopbarDblclick(e: MouseEvent) {
   // Double-click on empty title-bar space, like a native window caption.
   if ((e.target as HTMLElement).closest('button, input, select, a, [role="button"]')) return
   void toggleWindowMode('maximized')
+}
+
+/** Latest reply of the active preset, which can be regenerated once finished. */
+const regenerableId = computed(() => {
+  const list = currentMessages.value
+  const last = list[list.length - 1]
+  const prev = list[list.length - 2]
+  if (!last || last.role !== 'assistant' || last.streaming || last.toolResult) return ''
+  return prev?.role === 'user' && prev.request ? last.id : ''
+})
+
+async function handleRegenerate(assistantId: string) {
+  const pid = activePreset.value.id
+  const list = messagesByPreset[pid] || []
+  const idx = list.findIndex((m) => m.id === assistantId)
+  const user = idx > 0 ? list[idx - 1] : undefined
+  if (!user?.request || streamingByPreset[pid]) return
+  stopSpeaking()
+  // Replace the last exchange with a fresh one carrying the same request.
+  list.splice(idx - 1, 2)
+  await handleSend(user.request.prompt, {
+    displayContent: user.content,
+    actionLabel: user.actionLabel,
+    images: user.request.images,
+  })
+}
+
+function handleEditMessage(userId: string) {
+  const msg = currentMessages.value.find((m) => m.id === userId)
+  if (!msg) return
+  inputText.value = msg.content
+  if (msg.images?.length) pendingImages.value = [...msg.images]
+  resizeTextarea()
+  focusInput()
+  showToast('已放回輸入框，修改後按 Enter 送出')
 }
 
 async function handleHide() {
@@ -1192,49 +1268,33 @@ onUnmounted(() => {
 
           <transition name="pop">
             <div v-if="showSkinMenu" class="glass-menu skin-menu">
-              <div class="menu-group-label"><Moon :size="11" /><span>暗色系</span></div>
-              <button
-                v-for="skin in darkSkins"
-                :key="skin.id"
-                type="button"
-                class="menu-item skin-row"
-                :class="{ selected: settings.theme === skin.id }"
-                @click="selectSkin(skin.id)"
-              >
-                <span class="skin-row-left">
-                  <span class="skin-swatch" :style="{ background: skin.previewBg, borderColor: skin.previewAccent }">
-                    <span class="skin-swatch-dot" :style="{ background: skin.previewAccent }" />
-                  </span>
-                  <span class="skin-row-text">
-                    <span class="skin-row-name">{{ skin.name }}</span>
-                    <span class="skin-row-sub">{{ skin.subtitle }}</span>
-                  </span>
-                </span>
-                <Check v-if="settings.theme === skin.id" :size="13" class="menu-check" />
-              </button>
+              <div class="menu-group-label">
+                <Moon :size="11" /><span>暗色系</span><span class="skin-menu-count">{{ darkSkins.length }}</span>
+              </div>
+              <div class="skin-menu-grid">
+                <ThemeSkinCard
+                  v-for="skin in darkSkins"
+                  :key="skin.id"
+                  :skin="skin"
+                  :selected="settings.theme === skin.id"
+                  compact
+                  @pick="selectSkin(skin.id)"
+                />
+              </div>
 
-              <div class="menu-group-sep" />
-
-              <div class="menu-group-label"><Sun :size="11" /><span>亮色系</span></div>
-              <button
-                v-for="skin in lightSkins"
-                :key="skin.id"
-                type="button"
-                class="menu-item skin-row"
-                :class="{ selected: settings.theme === skin.id }"
-                @click="selectSkin(skin.id)"
-              >
-                <span class="skin-row-left">
-                  <span class="skin-swatch" :style="{ background: skin.previewBg, borderColor: skin.previewAccent }">
-                    <span class="skin-swatch-dot" :style="{ background: skin.previewAccent }" />
-                  </span>
-                  <span class="skin-row-text">
-                    <span class="skin-row-name">{{ skin.name }}</span>
-                    <span class="skin-row-sub">{{ skin.subtitle }}</span>
-                  </span>
-                </span>
-                <Check v-if="settings.theme === skin.id" :size="13" class="menu-check" />
-              </button>
+              <div class="menu-group-label">
+                <Sun :size="11" /><span>亮色系</span><span class="skin-menu-count">{{ lightSkins.length }}</span>
+              </div>
+              <div class="skin-menu-grid">
+                <ThemeSkinCard
+                  v-for="skin in lightSkins"
+                  :key="skin.id"
+                  :skin="skin"
+                  :selected="settings.theme === skin.id"
+                  compact
+                  @pick="selectSkin(skin.id)"
+                />
+              </div>
             </div>
           </transition>
         </div>
@@ -1313,7 +1373,7 @@ onUnmounted(() => {
     />
 
     <!-- Chat Area -->
-    <main ref="chatScrollRef" class="chat-canvas">
+    <main ref="chatScrollRef" class="chat-canvas" @scroll.passive="handleChatScroll">
       <div v-if="currentMessages.length === 0" class="empty-state">
         <div class="hero-row">
           <div class="hero-squircle">
@@ -1359,10 +1419,21 @@ onUnmounted(() => {
           :preset-icon="activePreset.icon"
           :preset-accent="activeSkin.previewAccent"
           :can-paste-back="hasPrevWindow"
+          :can-regenerate="msg.id === regenerableId"
+          :can-edit="msg.role === 'user' && !streamingByPreset[activePreset.id]"
           @copy="handleCopy"
           @paste-back="handlePasteBack"
           @preview-image="openImagePreview"
+          @regenerate="handleRegenerate"
+          @edit="handleEditMessage"
         />
+      </div>
+
+      <div v-if="awayFromBottom && currentMessages.length" class="jump-latest-wrap">
+        <button type="button" class="jump-latest" @click="jumpToLatest">
+          <ArrowDown :size="12" />
+          <span>{{ streamingByPreset[activePreset.id] ? '回到最新 · 回覆中' : '回到最新' }}</span>
+        </button>
       </div>
     </main>
 
@@ -1453,9 +1524,35 @@ onUnmounted(() => {
 
       <!-- Pending Image Thumbnails -->
       <div v-if="pendingImages.length" class="attach-strip">
-        <div v-for="img in pendingImages" :key="img.id" class="attach-item">
-          <img :src="img.dataUrl" :alt="img.name" title="點擊放大" @click="openImagePreview(img.dataUrl)" />
-          <button type="button" class="attach-remove" title="移除圖片" @click="removePendingImage(img.id)">
+        <div
+          v-for="img in pendingImages"
+          :key="img.id"
+          class="attach-item"
+          :class="{ file: (img.kind ?? 'image') !== 'image' }"
+          :title="img.name"
+        >
+          <img
+            v-if="(img.kind ?? 'image') === 'image'"
+            :src="img.dataUrl"
+            :alt="img.name"
+            title="點擊放大"
+            @click="openImagePreview(img.dataUrl)"
+          />
+          <template v-else>
+            <span class="attach-file-icon">
+              <FileAudio v-if="img.kind === 'audio'" :size="16" />
+              <FileVideo v-else-if="img.kind === 'video'" :size="16" />
+              <FileCode2 v-else-if="img.kind === 'text'" :size="16" />
+              <FileText v-else :size="16" />
+            </span>
+            <span class="attach-file-text">
+              <span class="attach-file-name">{{ img.name }}</span>
+              <span class="attach-file-meta">
+                {{ ATTACHMENT_KIND_LABEL[img.kind!] }} · {{ formatBytes(img.size) }}
+              </span>
+            </span>
+          </template>
+          <button type="button" class="attach-remove" title="移除附件" @click="removePendingImage(img.id)">
             <X :size="10" />
           </button>
         </div>
@@ -1465,7 +1562,7 @@ onUnmounted(() => {
         <input
           ref="fileInputRef"
           type="file"
-          accept="image/*"
+          :accept="ATTACHMENT_ACCEPT"
           multiple
           hidden
           @change="handleFileInputChange"
@@ -1473,10 +1570,10 @@ onUnmounted(() => {
         <button
           type="button"
           class="attach-btn"
-          title="附加或直接 Ctrl+V 貼上截圖"
+          title="附加檔案：圖片、PDF、音訊、影片、文字 / 程式碼（也可拖放或 Ctrl+V 貼上）"
           @click="openFilePicker"
         >
-          <ImagePlus :size="15" />
+          <Paperclip :size="15" />
         </button>
 
         <textarea
@@ -1587,7 +1684,7 @@ onUnmounted(() => {
 }
 
 .shell.dragging::after {
-  content: '放開以附加圖片提問';
+  content: '放開以附加檔案提問';
   position: absolute;
   inset: 10px;
   border-radius: 12px;
@@ -1778,9 +1875,10 @@ onUnmounted(() => {
 }
 
 .skin-menu {
-  width: 234px;
-  max-height: 410px;
+  width: min(452px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 70px));
   overflow-y: auto;
+  padding: 6px;
 }
 
 .quota-panel {
@@ -1935,48 +2033,21 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.skin-row {
-  padding: 7px 8px;
+.skin-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding: 2px 4px 6px;
 }
 
-.skin-row-left {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.skin-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  border: 1.5px solid;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.skin-swatch-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.skin-row-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.25;
-}
-
-.skin-row-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.skin-row-sub {
-  font-size: 10.5px;
+.skin-menu-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
   color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pop-enter-active,
@@ -2258,6 +2329,41 @@ onUnmounted(() => {
   opacity: 1;
 }
 
+.jump-latest-wrap {
+  position: sticky;
+  bottom: 6px;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.jump-latest {
+  pointer-events: auto;
+  transform: translateY(-100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-popover);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.jump-latest:hover {
+  color: var(--skin-accent);
+  border-color: var(--skin-accent);
+}
+
 .messages-list {
   display: flex;
   flex-direction: column;
@@ -2528,6 +2634,50 @@ onUnmounted(() => {
 
 .lightbox-close:hover {
   background: rgba(255, 255, 255, 0.26);
+}
+
+.attach-item.file {
+  width: auto;
+  min-width: 150px;
+  max-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 26px 0 9px;
+}
+
+.attach-file-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+}
+
+.attach-file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.attach-file-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attach-file-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .attach-item img {

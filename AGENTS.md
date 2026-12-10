@@ -27,7 +27,7 @@ antigravity-quick-chat/
     └── ui_src/                      # Vue 3 + Vite + TypeScript source
         ├── src/App.vue              # Main shell, slash command palette, instant local tools, hotkeys
         ├── src/types.ts             # Shared TypeScript interfaces & PyWebViewApi contract
-        ├── src/styles/main.css      # 12 theme skins & global base styles
+        ├── src/styles/main.css      # 18 theme skins & global base styles
         ├── src/components/
         │   ├── SettingsModal.vue    # Left-rail settings modal (presets, shortcuts, selection, appearance, general)
         │   ├── MessageBubble.vue    # Markdown, structured translation cards, paste-back, tool card host

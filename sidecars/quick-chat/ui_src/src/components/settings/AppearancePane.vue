@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Check,
   Moon,
   Sun,
   ZoomIn,
@@ -9,6 +8,7 @@ import {
 } from 'lucide-vue-next'
 import { THEME_SKINS, type ThemeSkin } from '../../types'
 import { useSettingsContext } from './context'
+import ThemeSkinCard from '../ThemeSkinCard.vue'
 
 const { draft, previewTheme, previewZoom } = useSettingsContext()
 
@@ -121,36 +121,13 @@ function toggleScaleWindowWithZoom() {
         <span class="skin-count">{{ darkSkins.length }}</span>
       </div>
       <div class="skin-grid">
-        <button
+        <ThemeSkinCard
           v-for="skin in darkSkins"
           :key="skin.id"
-          type="button"
-          class="skin-card"
-          :class="{ selected: draft.theme === skin.id }"
-          @click="pickTheme(skin.id)"
-        >
-          <div class="skin-preview" :style="{ background: skin.previewBg }">
-            <div
-              class="skin-preview-glow"
-              :style="{
-                background: `radial-gradient(circle at 25% 20%, ${skin.previewAccent}55, transparent 60%), radial-gradient(circle at 80% 20%, ${skin.previewAccent2}44, transparent 60%)`,
-              }"
-            />
-            <div class="skin-preview-bar">
-              <span class="sp-dot" :style="{ background: skin.previewAccent }" />
-              <span class="sp-dot" :style="{ background: skin.previewAccent2 }" />
-            </div>
-            <div class="skin-preview-line" style="background: rgba(255,255,255,0.18)" />
-            <div class="skin-preview-line short" :style="{ background: skin.previewAccent + '90' }" />
-          </div>
-          <div class="skin-meta">
-            <div class="skin-name-row">
-              <span class="skin-name">{{ skin.name }}</span>
-              <Check v-if="draft.theme === skin.id" :size="13" class="skin-check" />
-            </div>
-            <span class="skin-sub">{{ skin.subtitle }}</span>
-          </div>
-        </button>
+          :skin="skin"
+          :selected="draft.theme === skin.id"
+          @pick="pickTheme(skin.id)"
+        />
       </div>
     </div>
 
@@ -161,36 +138,13 @@ function toggleScaleWindowWithZoom() {
         <span class="skin-count">{{ lightSkins.length }}</span>
       </div>
       <div class="skin-grid">
-        <button
+        <ThemeSkinCard
           v-for="skin in lightSkins"
           :key="skin.id"
-          type="button"
-          class="skin-card"
-          :class="{ selected: draft.theme === skin.id }"
-          @click="pickTheme(skin.id)"
-        >
-          <div class="skin-preview" :style="{ background: skin.previewBg }">
-            <div
-              class="skin-preview-glow"
-              :style="{
-                background: `radial-gradient(circle at 25% 20%, ${skin.previewAccent}44, transparent 62%), radial-gradient(circle at 80% 20%, ${skin.previewAccent2}44, transparent 62%)`,
-              }"
-            />
-            <div class="skin-preview-bar">
-              <span class="sp-dot" :style="{ background: skin.previewAccent }" />
-              <span class="sp-dot" :style="{ background: skin.previewAccent2 }" />
-            </div>
-            <div class="skin-preview-line" style="background: rgba(0,0,0,0.12)" />
-            <div class="skin-preview-line short" :style="{ background: skin.previewAccent + '90' }" />
-          </div>
-          <div class="skin-meta">
-            <div class="skin-name-row">
-              <span class="skin-name">{{ skin.name }}</span>
-              <Check v-if="draft.theme === skin.id" :size="13" class="skin-check" />
-            </div>
-            <span class="skin-sub">{{ skin.subtitle }}</span>
-          </div>
-        </button>
+          :skin="skin"
+          :selected="draft.theme === skin.id"
+          @pick="pickTheme(skin.id)"
+        />
       </div>
     </div>
   </div>

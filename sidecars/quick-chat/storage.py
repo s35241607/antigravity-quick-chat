@@ -21,8 +21,14 @@ EMOJI_TO_ICON: dict[str, str] = {
     "✨": "sparkles",
 }
 
-DARK_SKINS = {"midnight", "sakura-night", "cyberpunk", "matcha", "espresso", "aurora"}
-LIGHT_SKINS = {"sakura-light", "nordic", "cream", "mint-breeze", "lavender-mist", "sunset-peach"}
+DARK_SKINS = {
+    "midnight", "sakura-night", "cyberpunk", "matcha", "espresso", "aurora",
+    "oled", "terminal", "wine",
+}
+LIGHT_SKINS = {
+    "sakura-light", "nordic", "cream", "mint-breeze", "lavender-mist", "sunset-peach",
+    "paper", "contrast", "morandi",
+}
 VALID_SKINS = DARK_SKINS | LIGHT_SKINS
 
 OLD_TRANSLATE_PROMPT = (

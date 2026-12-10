@@ -5,12 +5,18 @@ export type ThemeSkin =
   | 'matcha'
   | 'espresso'
   | 'aurora'
+  | 'oled'
+  | 'terminal'
+  | 'wine'
   | 'sakura-light'
   | 'nordic'
   | 'cream'
   | 'mint-breeze'
   | 'lavender-mist'
   | 'sunset-peach'
+  | 'paper'
+  | 'contrast'
+  | 'morandi'
 
 export interface SkinMeta {
   id: ThemeSkin
@@ -80,6 +86,33 @@ export const THEME_SKINS: SkinMeta[] = [
   },
   // 亮色系 (Light)
   {
+    id: 'oled',
+    name: '純黑極簡',
+    subtitle: 'OLED 純黑・黑白單色',
+    previewBg: '#000000',
+    previewAccent: '#F0F0F0',
+    previewAccent2: '#9CA3AF',
+    isLight: false,
+  },
+  {
+    id: 'terminal',
+    name: '復古終端',
+    subtitle: '磷光綠字・等寬字型',
+    previewBg: '#040904',
+    previewAccent: '#4AF626',
+    previewAccent2: '#FFB000',
+    isLight: false,
+  },
+  {
+    id: 'wine',
+    name: '酒紅絲絨',
+    subtitle: '勃艮第紅・金色點綴',
+    previewBg: '#13090C',
+    previewAccent: '#F43F5E',
+    previewAccent2: '#E8B04B',
+    isLight: false,
+  },
+  {
     id: 'sakura-light',
     name: '春櫻粉白',
     subtitle: '柔和花瓣・清透淺粉',
@@ -133,6 +166,33 @@ export const THEME_SKINS: SkinMeta[] = [
     previewAccent2: '#FB923C',
     isLight: true,
   },
+  {
+    id: 'paper',
+    name: '紙本墨韻',
+    subtitle: '宣紙墨字・朱印襯線',
+    previewBg: '#F2EEE6',
+    previewAccent: '#B42318',
+    previewAccent2: '#1F1C18',
+    isLight: true,
+  },
+  {
+    id: 'contrast',
+    name: '高對比',
+    subtitle: '純白純黑・清晰易讀',
+    previewBg: '#FFFFFF',
+    previewAccent: '#0039B3',
+    previewAccent2: '#000000',
+    isLight: true,
+  },
+  {
+    id: 'morandi',
+    name: '莫蘭迪',
+    subtitle: '低飽和灰・霧感柔和',
+    previewBg: '#EEEBE7',
+    previewAccent: '#566985',
+    previewAccent2: '#B08C8C',
+    isLight: true,
+  },
 ]
 
 export interface QuotaBucket {
@@ -161,10 +221,16 @@ export interface Preset {
   starters: string[]
 }
 
+/** File types the agy CLI's view_file can read (Office binaries are not supported). */
+export type AttachmentKind = 'image' | 'pdf' | 'audio' | 'video' | 'text'
+
+/** A pasted / dropped / picked file (historically images only, hence the name). */
 export interface ImageAttachment {
   id: string
   dataUrl: string
   name: string
+  kind?: AttachmentKind
+  size?: number
 }
 
 export interface WebShortcut {
@@ -257,6 +323,8 @@ export interface ChatMessage {
   durationSeconds?: number
   totalTokens?: number
   timestamp: number
+  /** User messages: what was actually sent, so the reply can be regenerated. */
+  request?: { prompt: string; images?: ImageAttachment[] }
 }
 
 export interface ModelOption {

@@ -4,7 +4,7 @@ import { X, Check, Sliders, Layers, Palette, Globe, Puzzle, Sparkles } from 'luc
 import type { SelectOption } from './CustomSelect.vue'
 import { LOCAL_SLASH_COMMANDS } from '../utils/localTools'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from '../utils/webShortcuts'
-import type { AppSettings, ExternalPluginMeta, ModelOption, ThemeSkin } from '../types'
+import { THEME_SKINS, type AppSettings, type ExternalPluginMeta, type ModelOption, type ThemeSkin } from '../types'
 import { provideSettingsContext } from './settings/context'
 import PresetsPane from './settings/PresetsPane.vue'
 import ShortcutsPane from './settings/ShortcutsPane.vue'
@@ -72,7 +72,7 @@ const navMeta: Record<NavSection, { title: string; subtitle: string }> = {
   },
   appearance: {
     title: '外觀與縮放',
-    subtitle: '即時預覽介面縮放比例與 12 款暗色 / 亮色風格主題',
+    subtitle: `即時預覽介面縮放比例與 ${THEME_SKINS.length} 款暗色 / 亮色風格主題`,
   },
   general: {
     title: '熱鍵與效能',

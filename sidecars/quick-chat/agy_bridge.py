@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import logging
 import os
 import shutil
@@ -229,28 +230,75 @@ def _parse_data_url(data_url: str) -> tuple[str, bytes] | None:
         return None
 
 
-def _save_temp_images(images: list[dict[str, Any]]) -> list[Path]:
-    saved: list[Path] = []
-    if not images:
+# Attachment kinds the agy CLI's view_file can read (verified: text / PDF /
+# audio / video are passed to the model; Office binaries are rejected).
+ATTACHMENT_KIND_LABELS = {
+    "image": "圖片",
+    "pdf": "PDF",
+    "audio": "音訊",
+    "video": "影片",
+    "text": "文字檔",
+}
+
+
+def _attachment_kind(att: dict[str, Any], mime: str) -> str:
+    kind = str(att.get("kind") or "")
+    if kind in ATTACHMENT_KIND_LABELS:
+        return kind
+    if mime.startswith("image/"):
+        return "image"
+    if mime == "application/pdf":
+        return "pdf"
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("video/"):
+        return "video"
+    return "text"
+
+
+def _attachment_ext(att: dict[str, Any], mime: str) -> str:
+    name = str(att.get("name") or "")
+    ext = Path(name).suffix.lower().lstrip(".")
+    if ext and re.fullmatch(r"[a-z0-9]{1,8}", ext):
+        return ext
+    if "jpeg" in mime or "jpg" in mime:
+        return "jpg"
+    for key in ("webp", "gif", "pdf", "mp3", "wav", "mp4", "webm"):
+        if key in mime:
+            return key
+    return "png" if mime.startswith("image/") else "txt"
+
+
+def _save_temp_attachments(attachments: list[dict[str, Any]]) -> list[tuple[Path, str, str]]:
+    """Write pasted / picked attachments to the scratch dir so agy can view_file
+    them. Returns (path, kind, display name) for each saved file."""
+    saved: list[tuple[Path, str, str]] = []
+    if not attachments:
         return saved
     scratch = get_scratch_dir()
     ts = int(time.time() * 1000)
-    for idx, img in enumerate(images):
-        parsed = _parse_data_url(str(img.get("dataUrl") or ""))
+    for idx, att in enumerate(attachments):
+        parsed = _parse_data_url(str(att.get("dataUrl") or ""))
         if not parsed:
             continue
         mime, raw = parsed
-        ext = "png"
-        if "jpeg" in mime or "jpg" in mime:
-            ext = "jpg"
-        elif "webp" in mime:
-            ext = "webp"
-        elif "gif" in mime:
-            ext = "gif"
-        out_path = scratch / f"paste_{ts}_{idx}.{ext}"
+        kind = _attachment_kind(att, mime)
+        out_path = scratch / f"paste_{ts}_{idx}.{_attachment_ext(att, mime)}"
         out_path.write_bytes(raw)
-        saved.append(out_path)
+        saved.append((out_path, kind, str(att.get("name") or out_path.name)))
     return saved
+
+
+def _attachment_prompt(saved: list[tuple[Path, str, str]], text: str) -> str:
+    if not saved:
+        return text
+    lines = "\n".join(
+        f"- {path}（{ATTACHMENT_KIND_LABELS.get(kind, kind)}，原檔名：{name}）" for path, kind, name in saved
+    )
+    return (
+        "使用者附上了以下本機檔案，請先使用 view_file 逐一讀取內容（圖片、PDF、音訊、影片與文字檔都可直接讀取）再回答：\n"
+        f"{lines}\n\n{text}"
+    )
 
 
 @dataclass
@@ -559,7 +607,8 @@ class AgyBridge:
         parts = [
             "[Quick Chat Mode Instructions]\n"
             "You are running inside a pure-chat quick window. Reply directly, concisely, and helpfully "
-            "without executing shell commands or editing files. Only use view_file if the user attaches a local image path to inspect."
+            "without executing shell commands or editing files. Only use view_file if the user attaches local files "
+            "(images, PDF, audio, video or text) to inspect."
         ]
         if system_prompt.strip():
             parts.append(f"[Persona / Theme Instructions]\n{system_prompt.strip()}")
@@ -624,10 +673,16 @@ class AgyBridge:
         history = self._api_histories.setdefault(preset_id, [])
 
         user_parts: list[dict[str, Any]] = []
-        for img in images:
-            parsed = _parse_data_url(str(img.get("dataUrl") or ""))
-            if parsed:
-                mime, raw = parsed
+        for att in images:
+            parsed = _parse_data_url(str(att.get("dataUrl") or ""))
+            if not parsed:
+                continue
+            mime, raw = parsed
+            if _attachment_kind(att, mime) == "text":
+                # Source / text files: send as text so arbitrary text/* mime types work.
+                body = raw.decode("utf-8", errors="replace")
+                user_parts.append({"text": f"[附件 {att.get('name') or 'file.txt'}]\n```\n{body}\n```"})
+            else:
                 user_parts.append(
                     {"inlineData": {"mimeType": mime, "data": base64.b64encode(raw).decode("ascii")}}
                 )
@@ -764,7 +819,7 @@ class AgyBridge:
                         session = self._start_session(preset_id, model)
                         self._sessions[preset_id] = session
 
-                saved_paths = _save_temp_images(img_list)
+                saved_files = _save_temp_attachments(img_list)
 
                 with session.lock:
                     if session.busy:
@@ -778,14 +833,8 @@ class AgyBridge:
                         )
                         return
 
-                    session.temp_files.extend(saved_paths)
-                    user_block = text
-                    if saved_paths:
-                        img_lines = "\n".join(f"- {p}" for p in saved_paths)
-                        user_block = (
-                            f"使用者附上了以下本機圖片，請先使用 view_file 檢視圖片內容再回答：\n{img_lines}\n\n"
-                            f"{text}"
-                        )
+                    session.temp_files.extend(path for path, _kind, _name in saved_files)
+                    user_block = _attachment_prompt(saved_files, text)
 
                     if not session.first_turn_sent:
                         payload_text = (

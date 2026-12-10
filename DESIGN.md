@@ -1,6 +1,6 @@
 # DESIGN.md — Antigravity Quick Chat Design System & UX Guidelines
 
-This document defines the visual language, interaction standards, and layout invariants for **Antigravity Quick Chat** (both the WebView2 Vue UI and native WinForms overlays). Every new view, modal, card, or native overlay MUST follow these rules so the product feels cohesive across all 12 themes and all zoom levels.
+This document defines the visual language, interaction standards, and layout invariants for **Antigravity Quick Chat** (both the WebView2 Vue UI and native WinForms overlays). Every new view, modal, card, or native overlay MUST follow these rules so the product feels cohesive across all 18 themes and all zoom levels.
 
 ---
 
@@ -14,9 +14,9 @@ Antigravity Quick Chat is a **keyboard-first Windows floating productivity launc
 
 ---
 
-## 2. Color & Theme Architecture (12 Skins)
+## 2. Color & Theme Architecture (18 Skins)
 
-All themes live in `sidecars/quick-chat/ui_src/src/styles/main.css` (6 Dark + 6 Light) and MUST stay synchronized across three places whenever a skin is added or updated:
+All themes live in `sidecars/quick-chat/ui_src/src/styles/main.css` (9 Dark + 9 Light) and MUST stay synchronized across three places whenever a skin is added or updated:
 
 1. `sidecars/quick-chat/ui_src/src/styles/main.css` (`[data-theme='<id>']`)
 2. `sidecars/quick-chat/ui_src/src/types.ts` (`ThemeSkin` & `THEME_SKINS`)

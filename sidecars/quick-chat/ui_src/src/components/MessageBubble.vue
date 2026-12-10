@@ -1,6 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Copy, Check, AlertCircle, Volume2, Square, Loader2, ClipboardPaste } from 'lucide-vue-next'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import {
+  Copy,
+  Check,
+  AlertCircle,
+  Volume2,
+  Square,
+  Loader2,
+  ClipboardPaste,
+  RotateCcw,
+  Pencil,
+  ChevronDown,
+  ChevronUp,
+  FileAudio,
+  FileCode2,
+  FileText,
+  FileVideo,
+} from 'lucide-vue-next'
+import { formatBytes } from '../composables/useImageAttachments'
 import PresetIcon from './PresetIcon.vue'
 import ToolResultCard from './ToolResultCard.vue'
 import type { ChatMessage } from '../types'
@@ -15,15 +32,53 @@ const props = defineProps<{
   presetIcon: string
   presetAccent: string
   canPasteBack?: boolean
+  /** Latest reply in the conversation: offers 重新生成 / 重試. */
+  canRegenerate?: boolean
+  /** User message whose request can be edited and resent. */
+  canEdit?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'copy', text: string): void
   (e: 'paste-back', text: string): void
   (e: 'preview-image', src: string): void
+  (e: 'regenerate', messageId: string): void
+  (e: 'edit', messageId: string): void
 }>()
 
 const copiedKey = ref<string | null>(null)
+
+// Long pasted user messages fold to a few lines until expanded.
+const USER_FOLD_LINES = 8
+const userExpanded = ref(false)
+const userFoldable = computed(() => {
+  if (props.message.role !== 'user') return false
+  const text = props.message.content || ''
+  return text.split('\n').length > USER_FOLD_LINES || text.length > 600
+})
+
+// Elapsed seconds while waiting for the first token, like the floating toolbar.
+const now = ref(Date.now())
+let tickTimer: number | undefined
+const waiting = computed(
+  () => props.message.role === 'assistant' && !!props.message.streaming && !props.message.content
+)
+watch(
+  waiting,
+  (on) => {
+    window.clearInterval(tickTimer)
+    tickTimer = undefined
+    if (on) {
+      now.value = Date.now()
+      tickTimer = window.setInterval(() => (now.value = Date.now()), 100)
+    }
+  },
+  { immediate: true }
+)
+onUnmounted(() => window.clearInterval(tickTimer))
+const waitSeconds = computed(() =>
+  Math.max(0, (now.value - props.message.timestamp) / 1000).toFixed(1)
+)
 
 const isTranslatePreset = computed(() => props.presetId === 'translate')
 
@@ -110,17 +165,63 @@ function handleMarkdownClick(event: MouseEvent) {
       <div class="user-pill">
         <div v-if="message.actionLabel" class="user-action-tag">{{ message.actionLabel }}</div>
         <div v-if="message.images && message.images.length" class="user-images">
-          <img
-            v-for="img in message.images"
-            :key="img.id"
-            :src="img.dataUrl"
-            :alt="img.name"
-            class="user-thumb"
-            title="點擊放大"
-            @click="emit('preview-image', img.dataUrl)"
-          />
+          <template v-for="img in message.images" :key="img.id">
+            <img
+              v-if="(img.kind ?? 'image') === 'image'"
+              :src="img.dataUrl"
+              :alt="img.name"
+              class="user-thumb"
+              title="點擊放大"
+              @click="emit('preview-image', img.dataUrl)"
+            />
+            <span v-else class="user-file" :title="img.name">
+              <FileAudio v-if="img.kind === 'audio'" :size="14" />
+              <FileVideo v-else-if="img.kind === 'video'" :size="14" />
+              <FileCode2 v-else-if="img.kind === 'text'" :size="14" />
+              <FileText v-else :size="14" />
+              <span class="user-file-name">{{ img.name }}</span>
+              <span class="user-file-meta">{{ formatBytes(img.size) }}</span>
+            </span>
+          </template>
         </div>
-        <div v-if="message.content" class="user-text">{{ message.content }}</div>
+        <div
+          v-if="message.content"
+          class="user-text"
+          :class="{ folded: userFoldable && !userExpanded }"
+        >{{ message.content }}</div>
+        <button
+          v-if="userFoldable"
+          type="button"
+          class="fold-toggle"
+          @click="userExpanded = !userExpanded"
+        >
+          <ChevronUp v-if="userExpanded" :size="12" />
+          <ChevronDown v-else :size="12" />
+          <span>{{ userExpanded ? '收起' : '展開全文' }}</span>
+        </button>
+      </div>
+      <div v-if="message.content" class="user-actions">
+        <button
+          v-if="canEdit"
+          type="button"
+          class="act-btn ghost"
+          title="放回輸入框修改後重送"
+          @click="emit('edit', message.id)"
+        >
+          <Pencil :size="12" />
+          <span>編輯</span>
+        </button>
+        <button
+          type="button"
+          class="act-btn ghost"
+          :class="{ copied: copiedKey === 'user' }"
+          title="複製這則訊息"
+          @click="triggerCopy('user', message.content)"
+        >
+          <Check v-if="copiedKey === 'user'" :size="12" />
+          <Copy v-else :size="12" />
+          <span>{{ copiedKey === 'user' ? '已複製' : '複製' }}</span>
+        </button>
       </div>
     </template>
 
@@ -193,6 +294,17 @@ function handleMarkdownClick(event: MouseEvent) {
             </button>
 
             <button
+              v-if="canRegenerate"
+              type="button"
+              class="act-btn ghost"
+              title="用同樣的內容重新生成"
+              @click="emit('regenerate', message.id)"
+            >
+              <RotateCcw :size="12" />
+              <span>重新生成</span>
+            </button>
+
+            <button
               v-if="!parsed"
               type="button"
               class="act-btn ghost"
@@ -209,8 +321,18 @@ function handleMarkdownClick(event: MouseEvent) {
 
         <div class="assistant-content">
           <div v-if="message.error" class="error-box">
-            <AlertCircle :size="14" />
-            <span>{{ message.content }}</span>
+            <AlertCircle :size="14" class="error-icon" />
+            <span class="error-text">{{ message.content }}</span>
+            <button
+              v-if="canRegenerate"
+              type="button"
+              class="act-btn error-retry"
+              title="重新送出同樣的內容"
+              @click="emit('regenerate', message.id)"
+            >
+              <RotateCcw :size="12" />
+              <span>重試</span>
+            </button>
           </div>
 
           <!-- Structured Translation Card View -->
@@ -367,6 +489,7 @@ function handleMarkdownClick(event: MouseEvent) {
             <div v-if="message.streaming && !message.content" class="thinking-bar">
               <span class="pulse-dot" :style="{ background: presetAccent }" />
               <span>思考中</span>
+              <span class="wait-secs">{{ waitSeconds }}s</span>
             </div>
             <span v-else-if="message.streaming" class="stream-cursor" />
           </template>
@@ -440,11 +563,87 @@ function handleMarkdownClick(event: MouseEvent) {
   color: var(--text-primary);
 }
 
+.user-text.folded {
+  max-height: calc(1.55em * 8);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent);
+  mask-image: linear-gradient(to bottom, #000 65%, transparent);
+}
+
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--skin-accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fold-toggle:hover {
+  text-decoration: underline;
+}
+
+.msg-block.user {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.user-actions {
+  display: flex;
+  gap: 2px;
+  margin-top: 3px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.msg-block.user:hover .user-actions,
+.user-actions:focus-within {
+  opacity: 1;
+}
+
 .user-images {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 6px;
+}
+
+.user-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--skin-accent);
+  font-size: 11.5px;
+}
+
+.user-file-name {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-file-meta {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .user-thumb {
@@ -681,6 +880,29 @@ function handleMarkdownClick(event: MouseEvent) {
   color: var(--danger);
   font-size: 12.5px;
   white-space: pre-wrap;
+}
+
+.error-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.error-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.error-retry {
+  margin-left: auto;
+}
+
+.wait-secs {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: 0.85;
 }
 
 .thinking-bar {
