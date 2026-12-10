@@ -874,15 +874,14 @@ class QuickChatApp:
         def _run() -> None:
             ok = paste_text_to_window(target, text)
             log.info("tooltip result pasted=%s (hwnd=%s, chars=%d)", ok, target, len(text))
-            self._toast_paste_outcome(ok, "已貼回")
+            self._warn_if_paste_failed(ok)
 
         threading.Thread(target=_run, daemon=True, name="TooltipPasteResult").start()
 
-    def _toast_paste_outcome(self, ok: bool, done_label: str) -> None:
+    def _warn_if_paste_failed(self, ok: bool) -> None:
+        # A successful paste needs no notice (Ctrl+Z undoes it in the target app).
         # paste_text_to_window always leaves the text on the clipboard first.
-        if ok:
-            self.selection_tooltip.show_toast(f"{done_label} · Ctrl+Z 復原")
-        else:
+        if not ok:
             self.selection_tooltip.show_toast("無法貼回，結果已複製到剪貼簿", kind="warn", duration=2.4)
 
     def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> None:
@@ -1019,9 +1018,9 @@ class QuickChatApp:
                     "inline replace [%s] pasted=%s (hwnd=%s, chars=%d)",
                     action_name, ok, target_hwnd, len(cleaned),
                 )
-                # Small confirmation that doesn't take focus, so Ctrl+Z still undoes it.
-                time.sleep(0.12)
-                self._toast_paste_outcome(ok, f"{action_name}完成")
+                if not ok:
+                    time.sleep(0.12)
+                    self._warn_if_paste_failed(ok)
 
             self.bridge.run_inline_oneshot(
                 prompt_text=direct_prompt,

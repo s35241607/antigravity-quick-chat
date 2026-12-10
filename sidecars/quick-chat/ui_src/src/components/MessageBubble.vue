@@ -381,6 +381,18 @@ function handleMarkdownClick(event: MouseEvent) {
   width: 100%;
   margin-bottom: 14px;
   animation: fadeSlide 0.16s ease-out;
+  /* pywebview (text_select=False) puts user-select: none on <body>; every
+     message is copyable text, only its buttons and header labels are not. */
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.msg-block button,
+.msg-block .assistant-head,
+.msg-block .user-action-tag,
+.msg-block :deep(.code-block-header) {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 @keyframes fadeSlide {

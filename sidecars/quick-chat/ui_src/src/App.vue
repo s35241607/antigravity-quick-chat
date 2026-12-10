@@ -10,8 +10,6 @@ import {
   ExternalLink,
   Globe,
   ImagePlus,
-  Maximize2,
-  Minimize2,
   Minus,
   Moon,
   Palette,
@@ -1256,22 +1254,37 @@ onUnmounted(() => {
           <PinOff v-else :size="14" />
         </button>
 
-        <button
-          type="button"
-          class="icon-btn"
-          :title="windowMode === 'normal' ? '放大視窗（雙擊標題列；F11 全螢幕）' : '還原視窗大小'"
-          @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
-        >
-          <Maximize2 v-if="windowMode === 'normal'" :size="14" />
-          <Minimize2 v-else :size="14" />
-        </button>
-
         <button type="button" class="icon-btn" title="設定" @click="showSettings = true">
           <Settings :size="14" />
         </button>
 
         <button type="button" class="icon-btn" title="隱藏 (Esc)" @click="handleHide">
           <Minus :size="14" />
+        </button>
+
+        <!-- Windows-style caption glyphs: single square = maximize, two squares = restore -->
+        <button
+          type="button"
+          class="icon-btn"
+          :title="windowMode === 'normal' ? '放大（雙擊標題列；F11 全螢幕）' : '還原'"
+          @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect v-if="windowMode === 'normal'" x="4.5" y="4.5" width="15" height="15" rx="1.5" />
+            <template v-else>
+              <rect x="3.5" y="8.5" width="12" height="12" rx="1.5" />
+              <path d="M8.5 8.5V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 20.5 5v9a1.5 1.5 0 0 1-1.5 1.5h-3.5" />
+            </template>
+          </svg>
         </button>
       </div>
     </header>
