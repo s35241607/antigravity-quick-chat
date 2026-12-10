@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCleanConversations: true,
   prewarmEnabled: true,
   geminiApiKey: '',
+  anthropicApiKey: '',
   activePresetId: 'translate',
   webShortcuts: JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS)),
   selectionActions: JSON.parse(JSON.stringify(DEFAULT_SELECTION_ACTIONS)),

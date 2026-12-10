@@ -18,6 +18,7 @@ antigravity-quick-chat/
     ├── sidecar.json                 # Sidecar entrypoint (.venv\Scripts\pythonw.exe app.py)
     ├── app.py                       # QuickChatApp controller, JsApi facade, blur guards, tray
     ├── agy_bridge.py                # Background agy CLI stream-json & Gemini API streaming
+    ├── engines.py                   # Engine routing by model prefix: cc: Claude Code, capi: Claude API, codex: Codex, gapi: Gemini API
     ├── hotkey.py                    # Win32 global hotkeys, clipboard, caret anchor, DPI resize, paste-back
     ├── plugin_loader.py             # External .py / .json slash plugins discovery & sandboxed execution
     ├── selection_tooltip.py         # Native WinForms floating pill toolbar at focused text box/cursor
@@ -58,10 +59,10 @@ antigravity-quick-chat/
 - Verify TypeScript compilation (`npx tsc --noEmit` — ignore only the expected missing `.vue` shim in `main.ts` if `vue-tsc` is not installed).
 
 ### Python Backend Verification
-- Python 3.12 runs from the `uv`-managed `.venv` (`pywebview`, `pystray`, `pillow`, `edge-tts`).
+- Python 3.12 runs from the `uv`-managed `.venv` (`pywebview`, `pystray`, `pillow`, `edge-tts`, `anthropic`).
 - Always run bytecode syntax check before finishing:
   ```powershell
-  python -m py_compile app.py storage.py hotkey.py agy_bridge.py tts_engine.py selection_tooltip.py
+  python -m py_compile app.py storage.py hotkey.py agy_bridge.py engines.py tts_engine.py selection_tooltip.py
   ```
 - When changing `selection_tooltip.py`, verify real CLR event dispatch (`Paint` / `KeyDown` / `MouseDown`) and visually inspect a `DrawToBitmap` PNG capture.
 
@@ -99,6 +100,10 @@ The live Antigravity sidecar runs from `%USERPROFILE%\.gemini\config\plugins\qui
 ### Corporate Proxy & TLS (`tts_engine.py`)
 - `edge-tts` calls MUST read `HTTPS_PROXY` / `HTTP_PROXY` (case-insensitive) as `proxy` and pass an `aiohttp.TCPConnector(ssl=ssl.create_default_context())` closed via `async with`.
 - Because `edge-tts >= 7.4` passes a module-level `SSL_CTX` directly to `ws_connect`, keep `_ensure_edge_tts_system_certs()` calling `load_default_certs()` on `edge_tts.network.SSL_CTX` so Windows trusted root CAs work in corporate proxy environments.
+
+### Alternative Engines (`engines.py`, `agy_bridge.py`)
+- The model slug picks the engine: `cc:<alias>` Claude Code CLI (persistent `claude -p` stream-json, Read tool only, hooks / MCP / session persistence off), `capi:<model>` Claude API via the `anthropic` SDK (streaming, low effort, server-side refusal fallback), `codex:<model>` Codex CLI (`codex exec --json --ephemeral --ignore-user-config`, transcript replay per turn). `gapi:<model>` Gemini API over HTTPS (needs the Gemini API key). Unprefixed slugs stay on agy; an API key never silently reroutes agy models.
+- Locate the Codex Store app through the AppX repository in HKCU, never by globbing `C:\Program Files\WindowsApps` (normal processes can't list it and would fall back to a stale CLI).
 
 ### Security & Offline Guarantees
 - `app.py` `open_url()` MUST strictly allow only `http://` and `https://` schemes.

@@ -10,11 +10,31 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from engines import (
+    CLAUDE_API_FALLBACK_MODELS,
+    ENGINE_AGY,
+    ENGINE_CLAUDE_API,
+    ENGINE_CLAUDE_CODE,
+    ENGINE_CODEX,
+    ENGINE_GEMINI_API,
+    claude_code_command,
+    claude_code_user_envelope,
+    codex_command,
+    find_claude_executable,
+    find_codex_executable,
+    friendly_claude_code_error,
+    friendly_codex_error,
+    parse_codex_line,
+    record_claude_rate_limit,
+    split_effort,
+    split_engine,
+)
 from storage import get_scratch_dir
 
 log = logging.getLogger("quick-chat")
@@ -289,16 +309,66 @@ def _save_temp_attachments(attachments: list[dict[str, Any]]) -> list[tuple[Path
     return saved
 
 
-def _attachment_prompt(saved: list[tuple[Path, str, str]], text: str) -> str:
+def _attachment_prompt(saved: list[tuple[Path, str, str]], text: str, tool: str = "view_file") -> str:
     if not saved:
         return text
     lines = "\n".join(
         f"- {path}（{ATTACHMENT_KIND_LABELS.get(kind, kind)}，原檔名：{name}）" for path, kind, name in saved
     )
     return (
-        "使用者附上了以下本機檔案，請先使用 view_file 逐一讀取內容（圖片、PDF、音訊、影片與文字檔都可直接讀取）再回答：\n"
+        f"使用者附上了以下本機檔案，請先使用 {tool} 逐一讀取內容再回答：\n"
         f"{lines}\n\n{text}"
     )
+
+
+def _kill_quietly(proc: subprocess.Popen[str]) -> None:
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
+CLAUDE_API_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _claude_api_user_content(text: str, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Messages API content blocks for one user turn: images / PDFs as blocks,
+    text files inlined, audio / video noted as unsupported."""
+    blocks: list[dict[str, Any]] = []
+    for att in attachments:
+        parsed = _parse_data_url(str(att.get("dataUrl") or ""))
+        if not parsed:
+            continue
+        mime, raw = parsed
+        kind = _attachment_kind(att, mime)
+        name = str(att.get("name") or "file")
+        if kind == "image" and mime in CLAUDE_API_IMAGE_TYPES:
+            blocks.append(
+                {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                              "data": base64.standard_b64encode(raw).decode("ascii")}}
+            )
+        elif kind == "pdf":
+            blocks.append(
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                 "data": base64.standard_b64encode(raw).decode("ascii")},
+                 "title": name}
+            )
+        elif kind == "text":
+            body = raw.decode("utf-8", errors="replace")
+            blocks.append({"type": "text", "text": f"[附件 {name}]\n```\n{body}\n```"})
+        else:
+            blocks.append({"type": "text", "text": f"[附件 {name}：此引擎無法讀取{ATTACHMENT_KIND_LABELS.get(kind, kind)}檔]"})
+    blocks.append({"type": "text", "text": text.strip() or "（見附件）"})
+    return blocks
+
+
+def _codex_transcript(history: list[tuple[str, str]]) -> str:
+    lines = []
+    for role, body in history[-20:]:
+        who = "User" if role == "user" else "Assistant"
+        lines.append(f"{who}: {body}")
+    return "\n\n".join(lines)
 
 
 @dataclass
@@ -315,6 +385,8 @@ class PresetSession:
     temp_files: list[Path] = field(default_factory=list)
     stderr_lines: list[str] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    engine: str = ENGINE_AGY
+    last_assistant_text: str = ""
 
 
 # Inline (selection action) sessions rotate: "__inline__" is a fresh, pre-initialised
@@ -341,6 +413,10 @@ class AgyBridge:
         self._api_cancel: dict[str, threading.Event] = {}
         self._api_busy: set[str] = set()
         self._dispatching: set[str] = set()
+        self._claude_histories: dict[str, list[dict[str, Any]]] = {}
+        self._anthropic_api_key = ""
+        self._codex_histories: dict[str, list[tuple[str, str]]] = {}
+        self._codex_procs: dict[str, subprocess.Popen[str]] = {}
         self._inline_callbacks: dict[str, Callable[[str, str | None], None]] = {}
         self._inline_delta_callbacks: dict[str, Callable[[str], None]] = {}
         self._lock = threading.Lock()
@@ -363,15 +439,19 @@ class AgyBridge:
 
     def get_child_pids(self) -> set[int]:
         with self._lock:
-            return {
+            pids = {
                 sess.proc.pid
                 for sess in self._sessions.values()
                 if sess.proc.poll() is None and sess.proc.pid
             }
+            pids |= {p.pid for p in self._codex_procs.values() if p.poll() is None and p.pid}
+            return pids
 
-    def configure(self, idle_reclaim_minutes: int, auto_clean: bool) -> None:
+    def configure(self, idle_reclaim_minutes: int, auto_clean: bool, anthropic_api_key: str | None = None) -> None:
         self._idle_reclaim_minutes = max(0, int(idle_reclaim_minutes))
         self._auto_clean = auto_clean
+        if anthropic_api_key is not None:
+            self._anthropic_api_key = str(anthropic_api_key or "")
 
     def _reaper_loop(self) -> None:
         while not self._stop_reaper.wait(timeout=60.0):
@@ -399,27 +479,37 @@ class AgyBridge:
                 )
 
     def _start_session(self, preset_id: str, model: str) -> PresetSession:
-        agy = find_agy_executable()
-        if not agy:
-            raise RuntimeError("找不到 agy.exe，請確認已安裝 Antigravity CLI。")
+        engine, raw_model = split_engine(model)
+        if engine == ENGINE_CLAUDE_CODE:
+            exe = find_claude_executable()
+            if not exe:
+                raise RuntimeError("找不到 Claude Code（claude）。請先安裝：npm i -g @anthropic-ai/claude-code")
+            alias, effort = split_effort(raw_model or "claude-sonnet-5-5")
+            cmd = claude_code_command(exe, alias or "claude-sonnet-5-5", effort)
+        elif engine == ENGINE_AGY:
+            agy = find_agy_executable()
+            if not agy:
+                raise RuntimeError("找不到 agy.exe，請確認已安裝 Antigravity CLI。")
 
-        cmd = [
-            agy,
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--disable-slash-commands",
-        ]
-        if model:
-            cmd.extend(["--model", model])
-            if model.endswith("-low"):
-                cmd.extend(["--effort", "low"])
+            cmd = [
+                agy,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--disable-slash-commands",
+            ]
+            if raw_model:
+                cmd.extend(["--model", raw_model])
+                if raw_model.endswith("-low"):
+                    cmd.extend(["--effort", "low"])
+            suppress_agy_auto_update()
+        else:
+            raise RuntimeError(f"引擎 {engine} 不使用常駐程序")
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
 
-        suppress_agy_auto_update()
         self._last_spawn_at = time.monotonic()
         proc = subprocess.Popen(
             cmd,
@@ -436,7 +526,7 @@ class AgyBridge:
             startupinfo=_hidden_startupinfo(),
         )
 
-        session = PresetSession(preset_id=preset_id, model=model, proc=proc)
+        session = PresetSession(preset_id=preset_id, model=model, proc=proc, engine=engine)
         threading.Thread(
             target=self._read_stderr,
             args=(session,),
@@ -464,9 +554,151 @@ class AgyBridge:
         except Exception:
             pass
 
+    def _turn_delta(self, session: PresetSession, delta: str) -> None:
+        session.last_activity = time.monotonic()
+        dcb = self._inline_delta_callbacks.get(session.current_message_id or "")
+        if dcb is not None:
+            try:
+                dcb(delta)
+            except Exception:
+                pass
+            return
+        if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
+            return
+        self._emit(
+            {
+                "type": "delta",
+                "presetId": session.preset_id,
+                "messageId": session.current_message_id,
+                "text": delta,
+            }
+        )
+
+    def _turn_finished(
+        self,
+        session: PresetSession,
+        ok: bool,
+        text: str,
+        err: str,
+        total_tokens: Any = None,
+        fallback_elapsed: Any = None,
+    ) -> None:
+        session.last_activity = time.monotonic()
+        msg_id = session.current_message_id
+        elapsed = (
+            round(time.perf_counter() - session.turn_start_time, 2)
+            if session.turn_start_time > 0
+            else fallback_elapsed
+        )
+        session.busy = False
+        session.current_message_id = None
+        session.turn_start_time = 0.0
+
+        self._inline_delta_callbacks.pop(msg_id or "", None)
+        cb = self._inline_callbacks.pop(msg_id or "", None)
+        if cb is not None:
+            try:
+                cb(text if ok else "", None if ok else err)
+            except Exception:
+                pass
+            return
+        if ok:
+            self._emit(
+                {
+                    "type": "done",
+                    "presetId": session.preset_id,
+                    "messageId": msg_id,
+                    "text": text,
+                    "durationSeconds": elapsed,
+                    "totalTokens": total_tokens,
+                }
+            )
+        else:
+            self._emit(
+                {
+                    "type": "error",
+                    "presetId": session.preset_id,
+                    "messageId": msg_id,
+                    "error": err,
+                }
+            )
+
+    def _handle_agy_event(self, session: PresetSession, event: dict[str, Any]) -> None:
+        ev_type = event.get("event")
+        if ev_type == "init":
+            cid = event.get("conversation_id")
+            if cid:
+                session.conversation_id = cid
+        elif ev_type == "step_update":
+            su = event.get("step_update") or {}
+            cid = su.get("conversation_id")
+            if cid:
+                session.conversation_id = cid
+            if su.get("step_type") == "agent_response":
+                delta = su.get("text_delta")
+                if delta:
+                    self._turn_delta(session, delta)
+        elif ev_type == "result":
+            res = event.get("result") or {}
+            cid = res.get("conversation_id")
+            if cid:
+                session.conversation_id = cid
+            status = res.get("status")
+            if status == "SUCCESS":
+                usage = res.get("usage") or {}
+                self._turn_finished(
+                    session, True, res.get("response", ""), "",
+                    usage.get("total_tokens"), res.get("duration_seconds"),
+                )
+            else:
+                err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
+                self._turn_finished(session, False, "", err_msg)
+
+    def _handle_claude_code_event(self, session: PresetSession, event: dict[str, Any]) -> None:
+        ev_type = event.get("type")
+        if ev_type == "rate_limit_event":
+            record_claude_rate_limit(event.get("rate_limit_info") or {})
+            return
+        if ev_type == "stream_event":
+            inner = event.get("event") or {}
+            if inner.get("type") == "content_block_delta":
+                delta = inner.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    self._turn_delta(session, delta["text"])
+        elif ev_type == "assistant":
+            content = (event.get("message") or {}).get("content") or []
+            texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            if any(texts):
+                session.last_assistant_text = "".join(texts)
+        elif ev_type == "result":
+            if not session.busy:
+                return
+            ok = event.get("subtype") == "success" and not event.get("is_error")
+            text = str(event.get("result") or "")
+            usage = event.get("usage") or {}
+            tokens = None
+            if usage:
+                tokens = sum(
+                    int(usage.get(k) or 0)
+                    for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                )
+            if ok:
+                self._turn_finished(session, True, text, "", tokens or None)
+            else:
+                raw = text or session.last_assistant_text or "; ".join(map(str, event.get("errors") or []))
+                self._turn_finished(
+                    session, False, "", friendly_claude_code_error(raw or "Claude Code 執行失敗")
+                )
+            session.last_assistant_text = ""
+
     def _read_stdout(self, session: PresetSession) -> None:
         if not session.proc.stdout:
             return
+        handler = (
+            self._handle_claude_code_event
+            if session.engine == ENGINE_CLAUDE_CODE
+            else self._handle_agy_event
+        )
         try:
             for raw_line in session.proc.stdout:
                 line = raw_line.strip()
@@ -476,119 +708,17 @@ class AgyBridge:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-
-                ev_type = event.get("event")
-                if ev_type == "init":
-                    cid = event.get("conversation_id")
-                    if cid:
-                        session.conversation_id = cid
-                elif ev_type == "step_update":
-                    su = event.get("step_update") or {}
-                    cid = su.get("conversation_id")
-                    if cid:
-                        session.conversation_id = cid
-                    if su.get("step_type") == "agent_response":
-                        delta = su.get("text_delta")
-                        if delta:
-                            session.last_activity = time.monotonic()
-                            dcb = self._inline_delta_callbacks.get(session.current_message_id or "")
-                            if dcb is not None:
-                                try:
-                                    dcb(delta)
-                                except Exception:
-                                    pass
-                                continue
-                            if session.preset_id in (INLINE_STANDBY, INLINE_RUN):
-                                continue
-                            self._emit(
-                                {
-                                    "type": "delta",
-                                    "presetId": session.preset_id,
-                                    "messageId": session.current_message_id,
-                                    "text": delta,
-                                }
-                            )
-                elif ev_type == "result":
-                    res = event.get("result") or {}
-                    cid = res.get("conversation_id")
-                    if cid:
-                        session.conversation_id = cid
-                    session.last_activity = time.monotonic()
-
-                    status = res.get("status")
-                    msg_id = session.current_message_id
-                    elapsed = (
-                        round(time.perf_counter() - session.turn_start_time, 2)
-                        if session.turn_start_time > 0
-                        else res.get("duration_seconds")
-                    )
-                    session.busy = False
-                    session.current_message_id = None
-                    session.turn_start_time = 0.0
-
-                    self._inline_delta_callbacks.pop(msg_id or "", None)
-                    if status == "SUCCESS":
-                        usage = res.get("usage") or {}
-                        resp_text = res.get("response", "")
-                        cb = self._inline_callbacks.pop(msg_id or "", None)
-                        if cb is not None:
-                            try:
-                                cb(resp_text, None)
-                            except Exception:
-                                pass
-                            continue
-                        self._emit(
-                            {
-                                "type": "done",
-                                "presetId": session.preset_id,
-                                "messageId": msg_id,
-                                "text": resp_text,
-                                "durationSeconds": elapsed,
-                                "totalTokens": usage.get("total_tokens"),
-                            }
-                        )
-                    else:
-                        err_msg = res.get("error") or f"執行未成功（狀態：{status}）"
-                        cb = self._inline_callbacks.pop(msg_id or "", None)
-                        if cb is not None:
-                            try:
-                                cb("", err_msg)
-                            except Exception:
-                                pass
-                            continue
-                        self._emit(
-                            {
-                                "type": "error",
-                                "presetId": session.preset_id,
-                                "messageId": msg_id,
-                                "error": err_msg,
-                            }
-                        )
+                if isinstance(event, dict):
+                    handler(session, event)
         except Exception:
-            pass
+            log.exception("stdout reader failed (%s)", session.engine)
         finally:
             if session.busy and session.current_message_id:
-                msg_id = session.current_message_id
-                session.busy = False
-                session.current_message_id = None
-                self._inline_delta_callbacks.pop(msg_id, None)
                 err_tail = "\n".join(session.stderr_lines[-5:]).strip()
-                err_final = err_tail or "背景 agy 程序意外中斷，請再試一次。"
-                cb = self._inline_callbacks.pop(msg_id, None)
-                if cb is not None:
-                    try:
-                        cb("", err_final)
-                    except Exception:
-                        pass
-                else:
-                    self._emit(
-                        {
-                            "type": "error",
-                            "presetId": session.preset_id,
-                            "messageId": msg_id,
-                            "error": err_final,
-                        }
-                    )
+                err_final = err_tail or "背景 AI 程序意外中斷，請再試一次。"
+                if session.engine == ENGINE_CLAUDE_CODE:
+                    err_final = friendly_claude_code_error(err_final)
+                self._turn_finished(session, False, "", err_final)
             else:
                 with self._lock:
                     is_current = self._sessions.get(session.preset_id) is session
@@ -603,12 +733,32 @@ class AgyBridge:
                         }
                     )
 
-    def _build_initial_instructions(self, system_prompt: str) -> str:
+    def _write_user(self, session: PresetSession, payload_text: str) -> None:
+        if not session.proc.stdin:
+            session.busy = False
+            raise RuntimeError("無法寫入背景 AI 程序的串流管道。")
+        if session.engine == ENGINE_CLAUDE_CODE:
+            line = claude_code_user_envelope(payload_text)
+        else:
+            line = json.dumps({"event": "user", "message": {"content": payload_text}}, ensure_ascii=False)
+        session.proc.stdin.write(line + "\n")
+        session.proc.stdin.flush()
+
+    def _build_initial_instructions(self, system_prompt: str, engine: str = ENGINE_AGY) -> str:
+        if engine == ENGINE_CLAUDE_CODE:
+            tool_line = "Only use the Read tool if the user attaches local files (images, PDF or text) to inspect."
+        elif engine == ENGINE_CODEX:
+            tool_line = "Only read files from disk if the user attaches local files to inspect; never modify anything."
+        elif engine == ENGINE_CLAUDE_API:
+            tool_line = "Attached files are included directly in the user's message."
+        else:
+            tool_line = (
+                "Only use view_file if the user attaches local files (images, PDF, audio, video or text) to inspect."
+            )
         parts = [
             "[Quick Chat Mode Instructions]\n"
             "You are running inside a pure-chat quick window. Reply directly, concisely, and helpfully "
-            "without executing shell commands or editing files. Only use view_file if the user attaches local files "
-            "(images, PDF, audio, video or text) to inspect."
+            "without executing shell commands or editing files. " + tool_line
         ]
         if system_prompt.strip():
             parts.append(f"[Persona / Theme Instructions]\n{system_prompt.strip()}")
@@ -619,6 +769,8 @@ class AgyBridge:
         initialization finish before the user sends a message, with zero LLM
         round-trip and without blocking send_message."""
         _ = system_prompt
+        if split_engine(model)[0] not in (ENGINE_AGY, ENGINE_CLAUDE_CODE):
+            return  # API / Codex runs have no long-lived process to warm
 
         def _worker() -> None:
             stale: PresetSession | None = None
@@ -665,6 +817,7 @@ class AgyBridge:
         system_prompt: str,
         api_key: str,
         images: list[dict[str, Any]],
+        model: str = "gemini-2.5-flash",
     ) -> None:
         cancel_ev = threading.Event()
         self._api_cancel[preset_id] = cancel_ev
@@ -694,7 +847,7 @@ class AgyBridge:
             t0 = time.perf_counter()
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                "gemini-2.5-flash:streamGenerateContent?alt=sse"
+                f"{urllib.parse.quote(model or 'gemini-2.5-flash')}:streamGenerateContent?alt=sse"
             )
             body: dict[str, Any] = {
                 "contents": history,
@@ -785,6 +938,356 @@ class AgyBridge:
 
         threading.Thread(target=_stream, daemon=True, name=f"GeminiApi-{preset_id}").start()
 
+    # ------------------------------------------------------------------ #
+    # Claude API / Codex (no long-lived process)
+    # ------------------------------------------------------------------ #
+
+    def _run_claude_api(
+        self,
+        model: str,
+        system: str,
+        history: list[dict[str, Any]],
+        user_content: list[dict[str, Any]],
+        cancel_ev: threading.Event,
+        on_delta: Callable[[str], None],
+        on_done: Callable[[str, float, Any], None],
+        on_error: Callable[[str], None],
+    ) -> None:
+        """One streamed Messages API turn. Appends the turn to `history` on success."""
+        try:
+            import anthropic
+        except ImportError:
+            on_error("尚未安裝 anthropic 套件，請重新執行 install.ps1 後再試。")
+            return
+
+        key = self._anthropic_api_key.strip()
+        model, effort = split_effort(model)
+        t0 = time.perf_counter()
+        user_turn = {"role": "user", "content": user_content}
+        params: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 64000,
+            "system": system,
+            "messages": [*history, user_turn],
+            "output_config": {"effort": effort},
+            "cache_control": {"type": "ephemeral"},
+        }
+        try:
+            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+            if model in CLAUDE_API_FALLBACK_MODELS:
+                # Server-side refusal fallback, routed by refusal category.
+                stream_cm = client.beta.messages.stream(
+                    **params, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
+                )
+            else:
+                stream_cm = client.messages.stream(**params)
+            with stream_cm as stream:
+                for chunk in stream.text_stream:
+                    if cancel_ev.is_set():
+                        return
+                    on_delta(chunk)
+                final = stream.get_final_message()
+        except anthropic.AuthenticationError:
+            on_error(
+                "Claude API 驗證失敗：請在「設定 → 一般」填入 Anthropic API Key，"
+                "或在終端機執行 `ant auth login` 登入 Claude Console。"
+            )
+            return
+        except anthropic.PermissionDeniedError as exc:
+            on_error(f"Claude API 權限不足：{exc.message}")
+            return
+        except anthropic.NotFoundError:
+            on_error(f"這個 API 帳號無法使用模型 {model}。")
+            return
+        except anthropic.RateLimitError:
+            on_error("Claude API 已達速率上限，請稍後再試。")
+            return
+        except anthropic.APIStatusError as exc:
+            on_error(f"Claude API 錯誤（{exc.status_code}）：{exc.message}")
+            return
+        except anthropic.APIConnectionError:
+            on_error("無法連線到 Claude API，請檢查網路或 Proxy 設定。")
+            return
+        except anthropic.AnthropicError as exc:
+            on_error(
+                f"Claude API 無法使用：{exc}\n請在「設定 → 一般」填入 Anthropic API Key，或執行 `ant auth login`。"
+            )
+            return
+        except TypeError as exc:
+            if "authentication" in str(exc).lower():
+                on_error(
+                    "尚未設定 Claude API 金鑰：請在「設定 → 一般」填入 Anthropic API Key，"
+                    "或在終端機執行 `ant auth login` 登入 Claude Console。"
+                )
+                return
+            log.exception("claude api turn failed")
+            on_error(f"Claude API 呼叫失敗：{exc}")
+            return
+        except Exception as exc:  # unexpected SDK / parameter error
+            log.exception("claude api turn failed")
+            on_error(f"Claude API 呼叫失敗：{exc}")
+            return
+
+        if cancel_ev.is_set():
+            return
+        if final.stop_reason == "refusal":
+            details = getattr(final, "stop_details", None)
+            category = getattr(details, "category", None) if details else None
+            on_error(f"模型拒絕回答這個請求{f'（{category}）' if category else ''}。")
+            return
+        text = "".join(getattr(b, "text", "") for b in final.content if getattr(b, "type", "") == "text")
+        # Keep the assistant turn exactly as returned (thinking / fallback blocks included).
+        history.append(user_turn)
+        history.append(
+            {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in final.content]}
+        )
+        usage = getattr(final, "usage", None)
+        tokens = None
+        if usage is not None:
+            tokens = sum(
+                int(getattr(usage, k, 0) or 0)
+                for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            )
+        on_done(text, round(time.perf_counter() - t0, 2), tokens)
+
+    def _run_codex(
+        self,
+        run_key: str,
+        model: str,
+        prompt: str,
+        image_paths: list[str],
+        cancel_ev: threading.Event,
+        on_delta: Callable[[str], None],
+        on_done: Callable[[str, float, Any], None],
+        on_error: Callable[[str], None],
+    ) -> None:
+        """One `codex exec --json` run. Codex reports whole messages, not token deltas."""
+        exe = find_codex_executable()
+        if not exe:
+            on_error("找不到 Codex，請安裝 Codex App 或 codex CLI。")
+            return
+        model, effort = split_effort(model)
+        scratch = str(get_scratch_dir())
+        t0 = time.perf_counter()
+        self._last_spawn_at = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                codex_command(exe, model, scratch, image_paths, effort),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=scratch,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=CREATE_NO_WINDOW,
+                startupinfo=_hidden_startupinfo(),
+            )
+        except Exception as exc:
+            on_error(f"無法啟動 Codex：{exc}")
+            return
+        with self._lock:
+            self._codex_procs[run_key] = proc
+        stderr_lines: list[str] = []
+
+        def _drain_stderr() -> None:
+            try:
+                for ln in proc.stderr or []:
+                    if ln.strip():
+                        stderr_lines.append(ln.strip())
+                        del stderr_lines[:-20]
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stderr, daemon=True, name="CodexStderr").start()
+        texts: list[str] = []
+        err: str | None = None
+        tokens = None
+        try:
+            if proc.stdin:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
+            for raw in proc.stdout or []:
+                if cancel_ev.is_set():
+                    break
+                ev = parse_codex_line(raw.strip())
+                if not isinstance(ev, dict):
+                    continue
+                kind = ev.get("type")
+                if kind == "item.completed":
+                    item = ev.get("item") or {}
+                    if item.get("type") == "agent_message" and item.get("text"):
+                        piece = item["text"]
+                        on_delta(("\n\n" if texts else "") + piece)
+                        texts.append(piece)
+                elif kind == "turn.completed":
+                    usage = ev.get("usage") or {}
+                    tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0) or None
+                elif kind == "turn.failed":
+                    err = str((ev.get("error") or {}).get("message") or err or "Codex 執行失敗")
+                elif kind == "error":
+                    err = str(ev.get("message") or err or "Codex 執行失敗")
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _kill_quietly(proc)
+        except Exception as exc:
+            err = str(exc)
+        finally:
+            with self._lock:
+                if self._codex_procs.get(run_key) is proc:
+                    self._codex_procs.pop(run_key, None)
+
+        if cancel_ev.is_set():
+            return
+        full = "\n\n".join(texts)
+        if not full:
+            tail = "\n".join(stderr_lines[-4:])
+            on_error(friendly_codex_error(err or tail or "Codex 沒有回傳內容"))
+            return
+        on_done(full, round(time.perf_counter() - t0, 2), tokens)
+
+    def _chat_callbacks(self, preset_id: str, message_id: str, on_success: Callable[[str], None] | None = None):
+        def on_delta(delta: str) -> None:
+            self._emit({"type": "delta", "presetId": preset_id, "messageId": message_id, "text": delta})
+
+        def on_done(text: str, elapsed: float, tokens: Any) -> None:
+            if on_success is not None:
+                on_success(text)
+            self._emit(
+                {
+                    "type": "done",
+                    "presetId": preset_id,
+                    "messageId": message_id,
+                    "text": text,
+                    "durationSeconds": elapsed,
+                    "totalTokens": tokens,
+                }
+            )
+
+        def on_error(msg: str) -> None:
+            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": msg})
+
+        return on_delta, on_done, on_error
+
+    def _begin_external(self, preset_id: str) -> threading.Event:
+        cancel_ev = threading.Event()
+        self._api_cancel[preset_id] = cancel_ev
+        with self._lock:
+            self._api_busy.add(preset_id)
+        return cancel_ev
+
+    def _end_external(self, preset_id: str) -> None:
+        with self._lock:
+            self._api_busy.discard(preset_id)
+
+    def _send_via_claude_api(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        system_prompt: str,
+        model: str,
+        attachments: list[dict[str, Any]],
+    ) -> None:
+        cancel_ev = self._begin_external(preset_id)
+        history = self._claude_histories.setdefault(preset_id, [])
+        raw_model = split_engine(model)[1]
+        system = self._build_initial_instructions(system_prompt, ENGINE_CLAUDE_API)
+        content = _claude_api_user_content(text, attachments)
+        on_delta, on_done, on_error = self._chat_callbacks(preset_id, message_id)
+
+        def _run() -> None:
+            try:
+                self._run_claude_api(raw_model, system, history, content, cancel_ev, on_delta, on_done, on_error)
+            finally:
+                self._end_external(preset_id)
+
+        threading.Thread(target=_run, daemon=True, name=f"ClaudeApi-{preset_id}").start()
+
+    def _send_via_codex(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        system_prompt: str,
+        model: str,
+        attachments: list[dict[str, Any]],
+    ) -> None:
+        cancel_ev = self._begin_external(preset_id)
+        history = self._codex_histories.setdefault(preset_id, [])
+        raw_model = split_engine(model)[1]
+
+        def _run() -> None:
+            saved: list[tuple[Path, str, str]] = []
+            try:
+                saved = _save_temp_attachments(attachments)
+                images = [str(p) for p, kind, _n in saved if kind == "image"]
+                others = [item for item in saved if item[1] != "image"]
+                user_block = _attachment_prompt(others, text, "唯讀方式") if others else text
+                if images:
+                    user_block = f"（已附上 {len(images)} 張圖片）\n{user_block}"
+                prompt = self._build_initial_instructions(system_prompt, ENGINE_CODEX)
+                if history:
+                    prompt += f"\n\n[Conversation so far]\n{_codex_transcript(history)}"
+                prompt += f"\n\n[User Message]\n{user_block}"
+
+                def _remember(answer: str) -> None:
+                    history.append(("user", text))
+                    history.append(("assistant", answer))
+
+                on_delta, on_done, on_error = self._chat_callbacks(preset_id, message_id, _remember)
+                self._run_codex(preset_id, raw_model, prompt, images, cancel_ev, on_delta, on_done, on_error)
+            finally:
+                for path, _k, _n in saved:
+                    try:
+                        path.unlink()
+                    except Exception:
+                        pass
+                self._end_external(preset_id)
+
+        threading.Thread(target=_run, daemon=True, name=f"Codex-{preset_id}").start()
+
+    def _run_inline_external(
+        self,
+        engine: str,
+        prompt_text: str,
+        system_prompt: str,
+        model: str,
+        cancel_event: threading.Event,
+        on_complete: Callable[[str, str | None], None],
+        on_delta: Callable[[str], None] | None,
+    ) -> None:
+        """Selection-action turn on the Claude API or Codex (fresh, history-free)."""
+        raw_model = split_engine(model)[1]
+
+        def _delta(d: str) -> None:
+            if on_delta is not None and not cancel_event.is_set():
+                on_delta(d)
+
+        def _done(text: str, _elapsed: float, _tokens: Any) -> None:
+            if not cancel_event.is_set():
+                on_complete(text.strip(), None if text.strip() else "模型未回傳文字")
+
+        def _error(msg: str) -> None:
+            if not cancel_event.is_set():
+                on_complete("", msg)
+
+        def _run() -> None:
+            if engine == ENGINE_CLAUDE_API:
+                system = self._build_initial_instructions(system_prompt, ENGINE_CLAUDE_API)
+                content = [{"type": "text", "text": prompt_text}]
+                self._run_claude_api(raw_model, system, [], content, cancel_event, _delta, _done, _error)
+            else:
+                prompt = (
+                    self._build_initial_instructions(system_prompt, ENGINE_CODEX)
+                    + f"\n\n[Inline Replacement Task]\n{prompt_text}"
+                )
+                self._run_codex("__inline_codex__", raw_model, prompt, [], cancel_event, _delta, _done, _error)
+
+        threading.Thread(target=_run, daemon=True, name=f"Inline-{engine}").start()
+
     def send_message(
         self,
         preset_id: str,
@@ -797,8 +1300,21 @@ class AgyBridge:
         images: list[dict[str, Any]] | None = None,
     ) -> None:
         img_list = images or []
-        if gemini_api_key and gemini_api_key.strip():
-            self._send_via_gemini_api(preset_id, message_id, text, system_prompt, gemini_api_key, img_list)
+        engine = split_engine(model)[0]
+        if engine == ENGINE_CLAUDE_API:
+            self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
+            return
+        if engine == ENGINE_CODEX:
+            self._send_via_codex(preset_id, message_id, text, system_prompt, model, img_list)
+            return
+        if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
+            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。"})
+            return
+        if engine == ENGINE_GEMINI_API:
+            self._send_via_gemini_api(
+                preset_id, message_id, text, system_prompt, gemini_api_key, img_list,
+                model=split_engine(model)[1],
+            )
             return
 
         with self._lock:
@@ -834,11 +1350,12 @@ class AgyBridge:
                         return
 
                     session.temp_files.extend(path for path, _kind, _name in saved_files)
-                    user_block = _attachment_prompt(saved_files, text)
+                    tool = "Read 工具" if session.engine == ENGINE_CLAUDE_CODE else "view_file"
+                    user_block = _attachment_prompt(saved_files, text, tool)
 
                     if not session.first_turn_sent:
                         payload_text = (
-                            self._build_initial_instructions(system_prompt)
+                            self._build_initial_instructions(system_prompt, session.engine)
                             + f"\n\n[User Message]\n{user_block}"
                         )
                         session.first_turn_sent = True
@@ -849,14 +1366,7 @@ class AgyBridge:
                     session.current_message_id = message_id
                     session.turn_start_time = time.perf_counter()
                     session.last_activity = time.monotonic()
-
-                    if not session.proc.stdin:
-                        session.busy = False
-                        raise RuntimeError("無法寫入 agy 串流管道。")
-
-                    envelope = {"event": "user", "message": {"content": payload_text}}
-                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
-                    session.proc.stdin.flush()
+                    self._write_user(session, payload_text)
             except Exception as exc:
                 self._emit(
                     {
@@ -887,11 +1397,21 @@ class AgyBridge:
         touching the user's visible Quick Chat conversation history. `on_delta`
         receives streamed text chunks (agy path) as they arrive."""
 
-        if gemini_api_key and gemini_api_key.strip():
+        engine = split_engine(model)[0]
+        if engine in (ENGINE_CLAUDE_API, ENGINE_CODEX):
+            self._run_inline_external(engine, prompt_text, system_prompt, model, cancel_event, on_complete, on_delta)
+            return
+
+        if engine == ENGINE_GEMINI_API and not (gemini_api_key or "").strip():
+            on_complete("", "尚未設定 Gemini API 金鑰：請到 設定 → 一般 → Gemini API Key 填入，或改用其他模型。")
+            return
+        if engine == ENGINE_GEMINI_API:
+            api_model = split_engine(model)[1] or "gemini-2.5-flash"
+
             def _run_api() -> None:
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
-                    "gemini-2.5-flash:generateContent"
+                    f"{urllib.parse.quote(api_model)}:generateContent"
                 )
                 body: dict[str, Any] = {
                     "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
@@ -989,7 +1509,7 @@ class AgyBridge:
                     # Fresh conversation every time (rotation), so always send the
                     # compact instructions together with the task.
                     payload_text = (
-                        self._build_initial_instructions(system_prompt)
+                        self._build_initial_instructions(system_prompt, session.engine)
                         + f"\n\n[Inline Replacement Task]\n{prompt_text}"
                     )
                     session.first_turn_sent = True
@@ -997,14 +1517,7 @@ class AgyBridge:
                     session.current_message_id = msg_id
                     session.turn_start_time = time.perf_counter()
                     session.last_activity = time.monotonic()
-
-                    if not session.proc.stdin:
-                        session.busy = False
-                        raise RuntimeError("無法寫入 agy 串流管道。")
-
-                    envelope = {"event": "user", "message": {"content": payload_text}}
-                    session.proc.stdin.write(json.dumps(envelope, ensure_ascii=False) + "\n")
-                    session.proc.stdin.flush()
+                    self._write_user(session, payload_text)
             except Exception as exc:
                 self._inline_callbacks.pop(msg_id, None)
                 self._inline_delta_callbacks.pop(msg_id, None)
@@ -1031,6 +1544,9 @@ class AgyBridge:
         self._inline_delta_callbacks.clear()
         with self._lock:
             session = self._sessions.pop(INLINE_RUN, None)
+            codex_proc = self._codex_procs.pop("__inline_codex__", None)
+        if codex_proc is not None:
+            _kill_quietly(codex_proc)
         if session:
             self._terminate_session(session, auto_clean=self._auto_clean)
 
@@ -1069,11 +1585,16 @@ class AgyBridge:
         with self._lock:
             self._api_busy.discard(preset_id)
             session = self._sessions.pop(preset_id, None)
+            codex_proc = self._codex_procs.pop(preset_id, None)
+        if codex_proc is not None:
+            _kill_quietly(codex_proc)
         if session:
             self._terminate_session(session, auto_clean=auto_clean)
 
     def clear_session(self, preset_id: str, auto_clean: bool = True) -> None:
         self._api_histories.pop(preset_id, None)
+        self._claude_histories.pop(preset_id, None)
+        self._codex_histories.pop(preset_id, None)
         self.stop_generation(preset_id, auto_clean=auto_clean)
 
     def cleanup_all(self, auto_clean: bool = True) -> None:
@@ -1081,10 +1602,16 @@ class AgyBridge:
         for ev in self._api_cancel.values():
             ev.set()
         self._api_histories.clear()
+        self._claude_histories.clear()
+        self._codex_histories.clear()
         with self._lock:
+            codex_procs = list(self._codex_procs.values())
+            self._codex_procs.clear()
             self._api_busy.clear()
             self._dispatching.clear()
             sessions = list(self._sessions.values())
             self._sessions.clear()
+        for proc in codex_procs:
+            _kill_quietly(proc)
         for session in sessions:
             self._terminate_session(session, auto_clean=auto_clean)

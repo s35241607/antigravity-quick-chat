@@ -1,7 +1,8 @@
 import { computed, ref, type Ref } from 'vue'
-import type { QuotaGroup } from '../types'
+import { engineOfModel, type QuotaGroup } from '../types'
+import { formatResetTime, headlinePercent, quotaFor, quotaTone } from '../utils/quota'
 
-/** Antigravity quota (5h / weekly buckets) for the header meter. */
+/** Quota of every engine, plus the group that applies to the active model. */
 export function useQuota(activeModelSlug: Ref<string>) {
   const quotaGroups = ref<QuotaGroup[]>([])
   const refreshingQuota = ref(false)
@@ -17,52 +18,10 @@ export function useQuota(activeModelSlug: Ref<string>) {
     return Date.now() - lastFetchAt
   }
 
-  const activeQuotaGroup = computed<QuotaGroup | null>(() => {
-    if (!quotaGroups.value.length) return null
-    const isClaude = activeModelSlug.value.toLowerCase().includes('claude')
-    return (
-      quotaGroups.value.find((g) =>
-        isClaude ? /claude|gpt/i.test(g.name) : /gemini/i.test(g.name)
-      ) || quotaGroups.value[0]
-    )
-  })
-
-  const activeQuotaPercent = computed<number | null>(() => {
-    const grp = activeQuotaGroup.value
-    if (!grp) return null
-    const fiveH = grp.buckets.find((b) => b.window === '5h')
-    const weekly = grp.buckets.find((b) => b.window === 'weekly')
-    if (fiveH?.percent != null && weekly?.percent != null) {
-      return Math.min(fiveH.percent, weekly.percent)
-    }
-    return fiveH?.percent ?? weekly?.percent ?? null
-  })
-
-  function quotaTone(pct: number | null): string {
-    if (pct == null) return 'var(--skin-accent)'
-    if (pct <= 20) return 'var(--danger)'
-    if (pct <= 50) return 'var(--warning)'
-    return 'var(--success)'
-  }
-
-  function formatResetTime(iso: string): string {
-    if (!iso || iso.startsWith('1970-')) return '未開始消耗'
-    try {
-      const dt = new Date(iso)
-      const now = Date.now()
-      const diffMs = dt.getTime() - now
-      if (diffMs <= 0) return '即將重置'
-      const mins = Math.round(diffMs / 60000)
-      if (mins < 60) return `${mins} 分後重置`
-      const hrs = Math.floor(mins / 60)
-      const remM = mins % 60
-      if (hrs < 24) return `${hrs}h ${remM}m 後重置`
-      const days = Math.floor(hrs / 24)
-      return `${days} 天 ${hrs % 24}h 後重置`
-    } catch {
-      return ''
-    }
-  }
+  const activeQuotaGroup = computed<QuotaGroup | null>(() =>
+    quotaFor(quotaGroups.value, engineOfModel(activeModelSlug.value), activeModelSlug.value)
+  )
+  const activeQuotaPercent = computed<number | null>(() => headlinePercent(activeQuotaGroup.value))
 
   async function handleRefreshQuota() {
     if (!window.pywebview?.api?.refresh_quota || refreshingQuota.value) return

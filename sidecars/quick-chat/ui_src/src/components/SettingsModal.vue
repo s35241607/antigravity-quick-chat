@@ -4,7 +4,7 @@ import { X, Check, Sliders, Layers, Palette, Globe, Puzzle, Sparkles } from 'luc
 import type { SelectOption } from './CustomSelect.vue'
 import { LOCAL_SLASH_COMMANDS } from '../utils/localTools'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from '../utils/webShortcuts'
-import { THEME_SKINS, type AppSettings, type ExternalPluginMeta, type ModelOption, type ThemeSkin } from '../types'
+import { THEME_SKINS, type AppSettings, type ExternalPluginMeta, type ModelOption, type QuotaGroup, type ThemeSkin } from '../types'
 import { provideSettingsContext } from './settings/context'
 import PresetsPane from './settings/PresetsPane.vue'
 import ShortcutsPane from './settings/ShortcutsPane.vue'
@@ -16,6 +16,7 @@ import GeneralPane from './settings/GeneralPane.vue'
 const props = defineProps<{
   settings: AppSettings
   models: ModelOption[]
+  quotaGroups?: QuotaGroup[]
   externalPlugins?: ExternalPluginMeta[]
   pluginsDir?: string
   hotkeyError: string | null
@@ -99,6 +100,7 @@ const menuCloseTick = ref(0)
 provideSettingsContext({
   draft,
   models: computed(() => props.models),
+  quotaGroups: computed(() => props.quotaGroups || []),
   externalPlugins: computed(() => props.externalPlugins || []),
   pluginsDir: computed(() => props.pluginsDir || ''),
   hotkeyError: computed(() => props.hotkeyError),

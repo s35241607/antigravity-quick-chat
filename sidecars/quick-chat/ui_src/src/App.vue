@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import {
   ArrowDown,
   ArrowUp,
-  Check,
   ChevronDown,
   Copy,
   CornerDownLeft,
@@ -22,13 +21,11 @@ import {
   PinOff,
   Plus,
   Puzzle,
-  RefreshCw,
   Settings,
   Sun,
   Terminal,
   Wrench,
   X,
-  Zap,
 } from 'lucide-vue-next'
 import MessageBubble from './components/MessageBubble.vue'
 import ThemeSkinCard from './components/ThemeSkinCard.vue'
@@ -43,6 +40,8 @@ import {
   useImageAttachments,
 } from './composables/useImageAttachments'
 import { useQuota } from './composables/useQuota'
+import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
+import ModelPicker from './components/ModelPicker.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
 import { buildCalcResult } from './utils/localTools'
@@ -64,6 +63,7 @@ import {
   type StreamEventPayload,
   type ThemeSkin,
   type WindowMode,
+  engineOfModel,
 } from './types'
 
 const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
@@ -122,18 +122,30 @@ const currentMessages = computed<ChatMessage[]>(() => {
 })
 
 const isStreaming = computed(() => Boolean(streamingByPreset[activePreset.value?.id || '']))
-const isApiFastMode = computed(() => Boolean(settings.value.geminiApiKey?.trim()))
-
 const activeModelSlug = computed(() => {
   const pid = activePreset.value?.id || ''
   return modelOverrideByPreset[pid] || activePreset.value?.model || settings.value.defaultModel
 })
 
+
+const { activeFamily, activeEffort } = useModelFamilies(
+  models,
+  activeModelSlug
+)
+
+const ENGINE_HEADER_PREFIX: Record<string, string> = {
+  agy: '',
+  'claude-code': 'Claude · ',
+  'claude-api': 'API · ',
+  'gemini-api': 'API · ',
+  codex: 'Codex · ',
+}
+
 const activeModelLabel = computed(() => {
-  if (isApiFastMode.value) return 'API Flash (極速)'
-  const found = models.value.find((m) => m.slug === activeModelSlug.value)
-  if (!found) return activeModelSlug.value
-  return found.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
+  const fam = activeFamily.value
+  if (!fam) return activeModelSlug.value.replace(/^(cc|capi|codex|gapi):/, '').split('@')[0]
+  const short = fam.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
+  return (ENGINE_HEADER_PREFIX[fam.engine] ?? '') + short
 })
 
 const activeSkin = computed(() => {
@@ -149,7 +161,6 @@ const {
   activeQuotaGroup,
   activeQuotaPercent,
   quotaTone,
-  formatResetTime,
   handleRefreshQuota,
   setQuota,
   quotaAgeMs,
@@ -180,7 +191,6 @@ function handleCloseSettings() {
 
 const statusLabel = computed(() => {
   if (isStreaming.value) return '回覆中…'
-  if (isApiFastMode.value) return '極速模式'
   const st = warmStateByPreset[activePreset.value?.id || '']
   if (st === 'warming') return '預熱快取中…'
   if (st === 'warm') return '快取就緒'
@@ -217,6 +227,12 @@ const {
 
 const canSend = computed(() =>
   Boolean(inputText.value.trim() || pendingImages.value.length > 0)
+)
+
+const modelDotColor = computed(() =>
+  activeQuotaGroup.value?.status === 'disconnected'
+    ? 'var(--danger)'
+    : quotaTone(activeQuotaPercent.value)
 )
 
 function selectModel(slug: string) {
@@ -587,6 +603,10 @@ function handleStreamEvent(payload: StreamEventPayload) {
     setQuota(payload.quota)
     return
   }
+  if (payload.type === 'models' && payload.models?.length) {
+    models.value = payload.models
+    return
+  }
   const pid = payload.presetId
   if (payload.type === 'status') {
     if (payload.statusText === 'warming') warmStateByPreset[pid] = 'warming'
@@ -614,7 +634,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     warmStateByPreset[pid] = 'warm'
     scrollToBottom()
 
-    if (!isApiFastMode.value && quotaAgeMs() > 120000) {
+    if (quotaAgeMs() > 120000) {
       handleRefreshQuota()
     }
 
@@ -1140,15 +1160,11 @@ onUnmounted(() => {
             :class="{ open: showModelMenu }"
             @click="showModelMenu = !showModelMenu; showSkinMenu = false"
           >
-            <Zap v-if="isApiFastMode" :size="11" class="fast-bolt" />
-            <span
-              v-else
-              class="model-dot"
-              :style="{ background: quotaTone(activeQuotaPercent) }"
-            />
+            <span class="model-dot" :style="{ background: modelDotColor }" />
             <span class="model-name">{{ activeModelLabel }}</span>
+            <span v-if="activeEffort" class="model-effort">{{ effortLabel(activeEffort) }}</span>
             <span
-              v-if="!isApiFastMode && activeQuotaPercent !== null"
+              v-if="activeQuotaPercent !== null"
               class="quota-chip"
               :style="{ color: quotaTone(activeQuotaPercent) }"
             >
@@ -1158,64 +1174,17 @@ onUnmounted(() => {
           </button>
 
           <transition name="pop">
-            <div v-if="showModelMenu" class="glass-menu model-menu">
-              <!-- Live Quota Panel -->
-              <div v-if="!isApiFastMode" class="quota-panel">
-                <div class="quota-head">
-                  <span class="quota-title">{{ activeQuotaGroup?.name || '模型額度' }}</span>
-                  <button
-                    type="button"
-                    class="quota-refresh"
-                    :disabled="refreshingQuota"
-                    title="重新整理額度"
-                    @click.stop="handleRefreshQuota"
-                  >
-                    <RefreshCw :size="11" :class="{ spin: refreshingQuota }" />
-                  </button>
-                </div>
-
-                <div v-if="activeQuotaGroup" class="quota-bars">
-                  <div
-                    v-for="b in activeQuotaGroup.buckets"
-                    :key="b.id"
-                    class="quota-row"
-                  >
-                    <div class="quota-row-top">
-                      <span>{{ b.window === '5h' ? '5 小時額度' : '每週額度' }}</span>
-                      <span class="quota-val" :style="{ color: quotaTone(b.percent) }">
-                        {{ b.percent ?? '--' }}%
-                        <small v-if="b.resetTime">{{ formatResetTime(b.resetTime) }}</small>
-                      </span>
-                    </div>
-                    <div class="quota-track">
-                      <div
-                        class="quota-fill"
-                        :style="{
-                          width: `${b.percent ?? 0}%`,
-                          background: quotaTone(b.percent),
-                        }"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div v-else class="quota-loading">讀取額度中…</div>
-              </div>
-
-              <div class="menu-title">
-                {{ isApiFastMode ? '已啟用 Gemini API 極速模式' : '選擇模型（Antigravity 額度）' }}
-              </div>
-              <button
-                v-for="m in models"
-                :key="m.slug"
-                type="button"
-                class="menu-item"
-                :class="{ selected: m.slug === activeModelSlug && !isApiFastMode }"
-                @click="selectModel(m.slug)"
-              >
-                <span>{{ m.label }}</span>
-                <Check v-if="m.slug === activeModelSlug && !isApiFastMode" :size="13" class="menu-check" />
-              </button>
-            </div>
+            <ModelPicker
+              v-if="showModelMenu"
+              class="model-menu-pop"
+              :models="models"
+              :model-value="activeModelSlug"
+              :quota-groups="quotaGroups"
+              refreshable
+              :refreshing="refreshingQuota"
+              @select="selectModel"
+              @refresh="handleRefreshQuota"
+            />
           </transition>
         </div>
 
@@ -1658,6 +1627,7 @@ onUnmounted(() => {
       v-if="showSettings"
       :settings="settings"
       :models="models"
+      :quota-groups="quotaGroups"
       :external-plugins="externalPlugins"
       :plugins-dir="pluginsDir"
       :hotkey-error="hotkeyError"
@@ -1868,109 +1838,18 @@ onUnmounted(() => {
   z-index: 50;
 }
 
-.model-menu {
-  width: 268px;
-  max-height: 390px;
-  overflow-y: auto;
+.model-menu-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
 }
 
-.skin-menu {
-  width: min(452px, calc(100vw - 24px));
-  max-height: min(520px, calc(100vh - 70px));
-  overflow-y: auto;
-  padding: 6px;
-}
-
-.quota-panel {
-  padding: 8px 9px;
-  margin-bottom: 5px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
-.quota-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-}
-
-.quota-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.quota-refresh {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
+.model-effort {
+  font-size: 10.5px;
   color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.quota-refresh:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.quota-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.quota-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.quota-row-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.quota-val {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  font-size: 11px;
-}
-
-.quota-val small {
-  font-family: var(--font-sans);
-  font-weight: 400;
-  font-size: 10px;
-  color: var(--text-muted);
-  margin-left: 4px;
-}
-
-.quota-track {
-  width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--bg-root);
-  overflow: hidden;
-}
-
-.quota-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.3s ease;
-}
-
-.quota-loading {
-  font-size: 11px;
-  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .menu-group-label {

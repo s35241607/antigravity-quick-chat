@@ -45,7 +45,7 @@ Push-Location $SidecarDir
 try {
   Write-Host "建立 Python 虛擬環境並安裝依賴..." -ForegroundColor Yellow
   uv venv .venv --python 3.12
-  uv pip install --python .venv\Scripts\python.exe pywebview pystray pillow edge-tts
+  uv pip install --python .venv\Scripts\python.exe pywebview pystray pillow edge-tts anthropic
 } finally {
   Pop-Location
 }

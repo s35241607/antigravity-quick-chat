@@ -148,6 +148,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "autoCleanConversations": True,
     "prewarmEnabled": True,
     "geminiApiKey": "",
+    "anthropicApiKey": "",
     "activePresetId": "translate",
     "webShortcuts": DEFAULT_WEB_SHORTCUTS,
     "selectionActions": DEFAULT_SELECTION_ACTIONS,

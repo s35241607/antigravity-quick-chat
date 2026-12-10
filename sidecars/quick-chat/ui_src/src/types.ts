@@ -208,6 +208,10 @@ export interface QuotaGroup {
   name: string
   description: string
   buckets: QuotaBucket[]
+  /** Which engine this quota belongs to (absent = Antigravity). */
+  engine?: ModelEngine
+  /** ok = connected; disconnected = not logged in / no key; payg = pay-as-you-go. */
+  status?: 'ok' | 'disconnected' | 'payg'
 }
 
 export interface Preset {
@@ -327,9 +331,32 @@ export interface ChatMessage {
   request?: { prompt: string; images?: ImageAttachment[] }
 }
 
+/** Which backend runs a model; picked by the slug prefix (cc: / capi: / codex:). */
+export type ModelEngine = 'agy' | 'claude-code' | 'claude-api' | 'codex' | 'gemini-api'
+
+export const MODEL_ENGINES: { id: ModelEngine; label: string; note: string }[] = [
+  { id: 'agy', label: 'Antigravity', note: 'Antigravity 額度' },
+  { id: 'claude-code', label: 'Claude', note: 'Claude 訂閱額度' },
+  { id: 'claude-api', label: 'Claude API', note: '按用量計費' },
+  { id: 'codex', label: 'Codex', note: 'ChatGPT 方案額度' },
+  { id: 'gemini-api', label: 'Gemini API', note: '按用量計費' },
+]
+
+export function engineOfModel(slug: string): ModelEngine {
+  if (slug.startsWith('cc:')) return 'claude-code'
+  if (slug.startsWith('capi:')) return 'claude-api'
+  if (slug.startsWith('codex:')) return 'codex'
+  if (slug.startsWith('gapi:')) return 'gemini-api'
+  return 'agy'
+}
+
 export interface ModelOption {
   slug: string
   label: string
+  engine?: ModelEngine
+  /** Thinking-effort levels selectable as "<slug>@<effort>" (non-Antigravity engines). */
+  efforts?: string[]
+  defaultEffort?: string
 }
 
 export interface AppSettings {
@@ -349,6 +376,7 @@ export interface AppSettings {
   autoCleanConversations: boolean
   prewarmEnabled: boolean
   geminiApiKey: string
+  anthropicApiKey: string
   activePresetId: string
   webShortcuts: WebShortcut[]
   selectionActions: SelectionAction[]
@@ -360,7 +388,7 @@ export interface AppSettings {
 export type WindowMode = 'normal' | 'maximized' | 'fullscreen'
 
 export interface StreamEventPayload {
-  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota'
+  type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota' | 'models'
   presetId: string
   messageId?: string
   text?: string
@@ -369,6 +397,7 @@ export interface StreamEventPayload {
   totalTokens?: number
   statusText?: string
   quota?: QuotaGroup[]
+  models?: ModelOption[]
 }
 
 export interface HostActionPayload {

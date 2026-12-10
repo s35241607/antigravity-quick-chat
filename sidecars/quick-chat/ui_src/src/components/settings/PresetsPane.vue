@@ -5,11 +5,11 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import PresetIcon from '../PresetIcon.vue'
-import CustomSelect, { type SelectOption } from '../CustomSelect.vue'
+import ModelSelect from '../ModelSelect.vue'
 import { type Preset } from '../../types'
 import { useSettingsContext } from './context'
 
-const { draft, models } = useSettingsContext()
+const { draft, models, quotaGroups } = useSettingsContext()
 
 const accentPalette = ['#60A5FA', '#F472B6', '#00F0FF', '#4ADE80', '#A78BFA', '#F59E0B', '#FB7185']
 const iconOptions = [
@@ -32,11 +32,6 @@ const iconOptions = [
 ]
 
 const selectedPresetId = ref<string>(draft.value.presets[0]?.id || '')
-
-const presetModelOptions = computed<SelectOption[]>(() => [
-  { value: '', label: `跟隨預設 (${draft.value.defaultModel})` },
-  ...models.value.map((m) => ({ value: m.slug, label: m.label })),
-])
 
 const selectedPreset = computed<Preset | undefined>(() =>
   draft.value.presets.find((p) => p.id === selectedPresetId.value)
@@ -160,10 +155,12 @@ function deletePreset(id: string) {
         </div>
         <div class="field">
           <span>專屬模型</span>
-          <CustomSelect
-            :model-value="selectedPreset.model"
-            :options="presetModelOptions"
-            @update:model-value="(v) => (selectedPreset!.model = String(v))"
+          <ModelSelect
+            :model-value="selectedPreset.model || ''"
+            :models="models"
+            :quota-groups="quotaGroups"
+            :follow-default="draft.defaultModel"
+            @update:model-value="(v) => (selectedPreset!.model = v)"
           />
         </div>
       </div>

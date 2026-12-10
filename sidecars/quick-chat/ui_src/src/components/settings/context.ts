@@ -1,5 +1,5 @@
 import { inject, provide, type ComputedRef, type InjectionKey, type Ref } from 'vue'
-import type { AppSettings, ExternalPluginMeta, ModelOption, ThemeSkin } from '../../types'
+import type { AppSettings, ExternalPluginMeta, ModelOption, QuotaGroup, ThemeSkin } from '../../types'
 import type { SelectOption } from '../CustomSelect.vue'
 
 /**
@@ -9,6 +9,7 @@ import type { SelectOption } from '../CustomSelect.vue'
 export interface SettingsContext {
   draft: Ref<AppSettings>
   models: ComputedRef<ModelOption[]>
+  quotaGroups: ComputedRef<QuotaGroup[]>
   externalPlugins: ComputedRef<ExternalPluginMeta[]>
   pluginsDir: ComputedRef<string>
   hotkeyError: ComputedRef<string | null>

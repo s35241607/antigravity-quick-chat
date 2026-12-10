@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import {
+  KeyRound,
   Keyboard,
   Zap,
 } from 'lucide-vue-next'
 import CustomSelect, { type SelectOption } from '../CustomSelect.vue'
 import HotkeyRecorder from '../HotkeyRecorder.vue'
+import ModelSelect from '../ModelSelect.vue'
 import { useSettingsContext } from './context'
 
-const { draft, models, hotkeyError, translateHotkeyError } = useSettingsContext()
-
-const defaultModelOptions = computed<SelectOption[]>(() =>
-  models.value.map((m) => ({ value: m.slug, label: m.label }))
-)
+const { draft, models, quotaGroups, hotkeyError, translateHotkeyError } = useSettingsContext()
 
 const idleOptions: SelectOption[] = [
   { value: 15, label: '15 分鐘' },
@@ -105,11 +102,11 @@ const idleOptions: SelectOption[] = [
       <div class="group-label">AI 模型與預熱效能</div>
       <div class="two-col">
         <div class="field">
-          <span>預設模型（Antigravity 額度）</span>
-          <CustomSelect
-            :model-value="draft.defaultModel"
-            :options="defaultModelOptions"
-            @update:model-value="(v) => (draft.defaultModel = String(v))"
+          <span>預設模型（決定使用的引擎）</span>
+          <ModelSelect
+            v-model="draft.defaultModel"
+            :models="models"
+            :quota-groups="quotaGroups"
           />
         </div>
         <div class="field">
@@ -147,12 +144,24 @@ const idleOptions: SelectOption[] = [
       <label class="field api-box">
         <span class="label-inline">
           <Zap :size="12" />
-          Gemini API Key（選填：直連極速串流）
+          Gemini API Key（選填：啟用「API」分頁的 Gemini 模型）
         </span>
         <input
           v-model="draft.geminiApiKey"
           type="password"
-          placeholder="留空＝自動沿用 Antigravity 帳號額度"
+          placeholder="到 aistudio.google.com 取得；留空則 API 分頁的 Gemini 顯示未連接"
+        />
+      </label>
+
+      <label class="field api-box">
+        <span class="label-inline">
+          <KeyRound :size="12" />
+          Anthropic API Key（選填：啟用「API」分頁的 Claude 模型）
+        </span>
+        <input
+          v-model="draft.anthropicApiKey"
+          type="password"
+          placeholder="留空＝沿用 ANTHROPIC_API_KEY 環境變數或 ant auth login"
         />
       </label>
     </div>

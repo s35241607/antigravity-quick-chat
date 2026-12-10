@@ -25,6 +25,7 @@ from agy_bridge import (
     update_agy_async,
     find_agy_executable,
 )
+from engines import ENGINE_AGY, ENGINE_GEMINI_API, engine_of, engine_quotas, extra_models
 from hotkey import (
     MultiHotkeyManager,
     ShowSignalListener,
@@ -234,6 +235,11 @@ class QuickChatApp:
             idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
             auto_clean=bool(self.settings.get("autoCleanConversations", True)),
         )
+        self.bridge.configure(
+            idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
+            auto_clean=bool(self.settings.get("autoCleanConversations", True)),
+            anthropic_api_key=str(self.settings.get("anthropicApiKey") or ""),
+        )
         self.hotkeys = MultiHotkeyManager(
             bindings={
                 "toggle": self.settings.get("hotkey", "Alt+Space"),
@@ -322,7 +328,15 @@ class QuickChatApp:
         return res
 
     def refresh_quota(self) -> list[dict[str, Any]]:
-        groups = fetch_model_quota()
+        """Antigravity quota groups plus Claude Code / Claude API / Codex status."""
+        agy_groups = [{**g, "engine": ENGINE_AGY} for g in fetch_model_quota()]
+        if not agy_groups:
+            agy_groups = [g for g in self.quota if g.get("engine", ENGINE_AGY) == ENGINE_AGY]
+        others = engine_quotas(
+            str(self.settings.get("anthropicApiKey") or ""),
+            str(self.settings.get("geminiApiKey") or ""),
+        )
+        groups = agy_groups + others
         if groups:
             self.quota = groups
             self._emit_to_js({"type": "quota", "presetId": "", "quota": groups})
@@ -453,9 +467,10 @@ class QuickChatApp:
         return {"ok": True, "uiZoom": z, "scaleWindowWithZoom": sw}
 
     def _inline_prewarm_enabled(self) -> bool:
-        return bool(self.settings.get("prewarmEnabled", True)) and not (
-            self.settings.get("geminiApiKey") or ""
-        ).strip()
+        if not self.settings.get("prewarmEnabled", True):
+            return False
+        # Gemini API runs are plain HTTP calls with nothing to warm up.
+        return engine_of(self._inline_model()) != ENGINE_GEMINI_API
 
     def _inline_model(self) -> str:
         """Model of the first in-place selection action's preset (the one most likely to
@@ -480,14 +495,14 @@ class QuickChatApp:
             self._model_overrides[preset_id] = model_override
         if not self.settings.get("prewarmEnabled", True):
             return
-        if (self.settings.get("geminiApiKey") or "").strip():
-            return
         preset = self._find_preset(preset_id)
         model = (
             model_override
             or preset.get("model")
             or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
         )
+        if engine_of(model) == ENGINE_GEMINI_API:
+            return
         self.bridge.prewarm(preset_id, preset.get("systemPrompt", ""), model)
 
     def send_message(
@@ -538,7 +553,23 @@ class QuickChatApp:
         self.prewarm_preset(preset_id)
         return {"ok": True}
 
+    def _reload_engine_models(self) -> None:
+        """Re-list the non-agy models (the Gemini key decides which API models exist)."""
+        def _work() -> None:
+            try:
+                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
+            except Exception:
+                log.exception("reloading engine models failed")
+                return
+            agy = [m for m in self.models if (m.get("engine") or ENGINE_AGY) == ENGINE_AGY]
+            self.models = agy + others
+            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
+            self.refresh_quota()
+
+        threading.Thread(target=_work, daemon=True, name="QuickChatModelsReload").start()
+
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
+        old_keys = (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or "")
         old_hotkey = self.settings.get("hotkey", "Alt+Space")
         old_trans_hk = self.settings.get("translateHotkey", "Alt+E")
         old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
@@ -561,7 +592,10 @@ class QuickChatApp:
         self.bridge.configure(
             idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
             auto_clean=auto_clean,
+            anthropic_api_key=str(self.settings.get("anthropicApiKey") or ""),
         )
+        if old_keys != (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or ""):
+            self._reload_engine_models()
 
         for p in self.settings.get("presets", []):
             pid = p.get("id")
@@ -1258,7 +1292,20 @@ class QuickChatApp:
 
     def run(self) -> None:
         def _load_models_and_quota() -> None:
-            self.models = fetch_available_models()
+            try:
+                agy_models = fetch_available_models()
+            except Exception:
+                log.exception("loading agy models failed")
+                agy_models = list(FALLBACK_MODELS)
+            try:
+                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
+            except Exception:
+                log.exception("loading engine models failed")
+                others = []
+            self.models = [{**m, "engine": m.get("engine") or ENGINE_AGY} for m in agy_models] + others
+            log.info("models loaded: %d agy + %d other engines", len(agy_models), len(others))
+            # The UI may have asked for its initial state before this finished.
+            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
             self.refresh_quota()
             update_agy_async()
 
