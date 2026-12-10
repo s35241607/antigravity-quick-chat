@@ -289,6 +289,8 @@ export interface AppSettings {
   presets: Preset[]
 }
 
+export type WindowMode = 'normal' | 'maximized' | 'fullscreen'
+
 export interface StreamEventPayload {
   type: 'delta' | 'done' | 'error' | 'status' | 'cleared' | 'quota'
   presetId: string
@@ -349,6 +351,8 @@ export interface PyWebViewApi {
     persist?: boolean
   ) => Promise<{ ok: boolean; uiZoom: number; scaleWindowWithZoom: boolean }>
   refresh_quota: () => Promise<QuotaGroup[]>
+  toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
+  set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   hide_window: () => Promise<void>
   set_file_dialog_open: (open: boolean) => Promise<void>
   toggle_always_on_top: (value: boolean) => Promise<void>

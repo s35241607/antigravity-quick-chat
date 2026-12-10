@@ -840,6 +840,49 @@ def move_window_to_active_monitor(hwnd: int, point: tuple[int, int] | None = Non
         return False
 
 
+Rect = tuple[int, int, int, int]
+
+
+def get_window_rect(hwnd: int) -> Rect | None:
+    """(left, top, right, bottom) of a window in screen pixels."""
+    if not hwnd:
+        return None
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+        return None
+    return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+
+
+def get_window_monitor_rects(hwnd: int) -> tuple[Rect, Rect] | None:
+    """(full monitor rect, work area rect) of the monitor a window is mostly on."""
+    if not hwnd:
+        return None
+    hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), MONITOR_DEFAULTTONEAREST)
+    if not hmon:
+        return None
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        return None
+    mon = (int(mi.rcMonitor.left), int(mi.rcMonitor.top), int(mi.rcMonitor.right), int(mi.rcMonitor.bottom))
+    work = (int(mi.rcWork.left), int(mi.rcWork.top), int(mi.rcWork.right), int(mi.rcWork.bottom))
+    return mon, work
+
+
+def set_window_rect(hwnd: int, rect: Rect) -> bool:
+    """Move/resize a window to `rect` (left, top, right, bottom) without changing
+    its z-order or activating it."""
+    if not hwnd:
+        return False
+    left, top, right, bottom = rect
+    return bool(
+        user32.SetWindowPos(
+            wintypes.HWND(hwnd), 0, int(left), int(top), int(right - left), int(bottom - top),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    )
+
+
 def get_window_dpi(hwnd: int) -> int:
     if hwnd and hasattr(user32, "GetDpiForWindow"):
         try:

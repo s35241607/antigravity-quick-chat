@@ -53,6 +53,9 @@ from hotkey import (
     set_window_icon,
     set_window_topmost,
     signal_existing_instance,
+    get_window_monitor_rects,
+    get_window_rect,
+    set_window_rect,
 )
 from plugin_loader import PluginManager
 from selection_tooltip import FloatingSelectionTooltip
@@ -185,6 +188,12 @@ class JsApi:
     ) -> dict[str, Any]:
         return self._app.set_zoom(zoom, scale_window, persist)
 
+    def set_window_mode(self, mode: str) -> dict[str, Any]:
+        return self._app.set_window_mode(mode)
+
+    def toggle_window_mode(self, mode: str) -> dict[str, Any]:
+        return self._app.toggle_window_mode(mode)
+
 
 class QuickChatApp:
     def __init__(self, show_on_start: bool = False) -> None:
@@ -198,6 +207,10 @@ class QuickChatApp:
         self.tray: pystray.Icon | None = None
         self._closing = False
         self._blur_hooked = False
+        # "normal" | "maximized" (monitor work area) | "fullscreen" (whole monitor).
+        # The frameless window has no native maximize, so geometry is managed here.
+        self._window_mode = "normal"
+        self._restore_rect: tuple[int, int, int, int] | None = None
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
         self._prev_hwnd: int = 0
@@ -344,9 +357,78 @@ class QuickChatApp:
             if scale_with_zoom is None
             else bool(scale_with_zoom)
         )
+        if self._window_mode != "normal":
+            return  # maximized / full screen: the CSS zoom alone applies
         w, h = self._get_target_window_size(z, sw)
         self._suppress_blur(2.0)
         resize_window_centered(hwnd, w, h, min_logical_width=500, min_logical_height=420)
+
+    def _mode_rect(self, hwnd: int, mode: str) -> tuple[int, int, int, int] | None:
+        rects = get_window_monitor_rects(hwnd)
+        if not rects:
+            return None
+        monitor, work = rects
+        return monitor if mode == "fullscreen" else work
+
+    def _current_window_mode(self, hwnd: int) -> str:
+        """The recorded mode, or "normal" once the user has dragged / resized the
+        window away from the maximized or full-screen rectangle."""
+        if self._window_mode == "normal":
+            return "normal"
+        if get_window_rect(hwnd) != self._mode_rect(hwnd, self._window_mode):
+            self._window_mode = "normal"
+            self._restore_rect = None
+        return self._window_mode
+
+    def set_window_mode(self, mode: str) -> dict[str, Any]:
+        hwnd = self._get_native_hwnd()
+        if not hwnd:
+            return {"mode": self._window_mode}
+        mode = mode if mode in ("normal", "maximized", "fullscreen") else "normal"
+        current = self._current_window_mode(hwnd)
+        if mode == current:
+            return {"mode": current}
+        self._suppress_blur(1.5)
+        if current == "normal":
+            self._restore_rect = get_window_rect(hwnd)
+        if mode == "normal":
+            rect = self._restore_rect
+            self._window_mode = "normal"
+            self._restore_rect = None
+            if rect:
+                set_window_rect(hwnd, rect)
+        else:
+            target = self._mode_rect(hwnd, mode)
+            if not target:
+                return {"mode": current}
+            self._window_mode = mode
+            set_window_rect(hwnd, target)
+        log.info("window mode -> %s", self._window_mode)
+        return {"mode": self._window_mode}
+
+    def toggle_window_mode(self, mode: str) -> dict[str, Any]:
+        """Enter `mode`, or go back to the normal window if already in it."""
+        hwnd = self._get_native_hwnd()
+        current = self._current_window_mode(hwnd) if hwnd else self._window_mode
+        return self.set_window_mode("normal" if current == mode else mode)
+
+    def _refit_window_mode(self, hwnd: int) -> None:
+        """After the window moved to another monitor: fill that monitor again and
+        re-center the restore rect on it."""
+        if self._window_mode == "normal":
+            return
+        target = self._mode_rect(hwnd, self._window_mode)
+        rects = get_window_monitor_rects(hwnd)
+        if not target or not rects:
+            return
+        if self._restore_rect:
+            _mon, (wl, wt, wr, wb) = rects
+            l, t, r, b = self._restore_rect
+            w, h = min(r - l, wr - wl), min(b - t, wb - wt)
+            x = wl + (wr - wl - w) // 2
+            y = wt + int((wb - wt - h) * 0.36)
+            self._restore_rect = (x, y, x + w, y + h)
+        set_window_rect(hwnd, target)
 
     def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
         z = clamp_ui_zoom(zoom)
@@ -700,6 +782,7 @@ class QuickChatApp:
                 hwnd = self._get_native_hwnd()
                 if not self.visible and move_window_to_active_monitor(hwnd, anchor_point):
                     log.info("moved window to active monitor (anchor=%s)", anchor_point)
+                    self._refit_window_mode(hwnd)
                 self._last_shown_at = time.monotonic()
                 self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)

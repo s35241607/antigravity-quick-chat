@@ -20,6 +20,15 @@ _user32.SetWindowPos.argtypes = [
 ]
 _user32.SetWindowPos.restype = wintypes.BOOL
 SW_SHOWNOACTIVATE = 4
+
+try:
+    _winmm = ctypes.WinDLL("winmm")
+    _winmm.timeBeginPeriod.argtypes = [wintypes.UINT]
+    _winmm.timeBeginPeriod.restype = wintypes.UINT
+    _winmm.timeEndPeriod.argtypes = [wintypes.UINT]
+    _winmm.timeEndPeriod.restype = wintypes.UINT
+except OSError:  # pragma: no cover - winmm is always present on Windows
+    _winmm = None
 HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
@@ -41,7 +50,9 @@ ICON_GLYPHS = {
 }
 # Header / footer buttons drawn as ghost buttons (Web UI .act-btn.ghost).
 GHOST_KINDS = ("copy", "paste", "retry", "switch", "orig", "continue")
-ANIM_INTERVAL_MS = 60
+# ~60 fps while a run is in flight. Only the small animated areas (status dot,
+# elapsed counter, progress bar) are invalidated each tick, see _anim_dirty_rects.
+ANIM_INTERVAL_MS = 15
 BAR_PERIOD_S = 1.4
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
@@ -237,6 +248,13 @@ class FloatingSelectionTooltip:
         self._toast_kind: str = "success"
         self._result_box: Any = None
         self._result_font: Any = None
+        # Fonts / colours reused by every _paint call (rebuilt on DPI or skin change),
+        # so a 60 fps animation does not allocate GDI+ objects per frame.
+        self._paint_cache: tuple[Any, ...] | None = None
+        self._paint_cache_key: tuple[Any, ...] | None = None
+        self._hires_timer = False
+        self._anim_rects: list[tuple[int, int, int, int]] = []
+        self._anim_collect: list[tuple[int, int, int, int]] = []
         self._form: Any = None
         self._timer: Any = None
         self._handlers: tuple[Any, ...] = ()
@@ -426,13 +444,22 @@ class FloatingSelectionTooltip:
             except Exception:
                 pass
             self._timer = None
+        if self._hires_timer and _winmm is not None:
+            _winmm.timeEndPeriod(1)
+            self._hires_timer = False
 
     def _start_timer(self) -> None:
         self._stop_timer()
         import System.Windows.Forms as WF  # type: ignore
 
+        import System.Drawing as Drawing  # type: ignore
+
         timer = WF.Timer()
         timer.Interval = ANIM_INTERVAL_MS
+        # The default 15.6 ms system tick makes a 15 ms WinForms timer fire unevenly
+        # (alternating ~16 / ~31 ms); 1 ms resolution only while animating.
+        if not self._hires_timer and _winmm is not None:
+            self._hires_timer = _winmm.timeBeginPeriod(1) == 0
 
         def _on_tick(_sender: Any, _e: Any) -> None:
             if not self._visible or not self._is_animating() or self._form is None or self._form.IsDisposed:
@@ -441,7 +468,12 @@ class FloatingSelectionTooltip:
             self._anim_step = (self._anim_step + 1) % 10000
             # Only the painted chrome animates (dot, elapsed time, progress bar); the
             # result TextBox is a child control and is not repainted by this.
-            self._form.Invalidate()
+            rects = self._anim_rects
+            if not rects:
+                self._form.Invalidate()
+                return
+            for x, y, w, h in rects:
+                self._form.Invalidate(Drawing.Rectangle(x, y, w, h))
 
         timer.Tick += _on_tick
         self._timer = timer
@@ -782,6 +814,44 @@ class FloatingSelectionTooltip:
         size = float(max(10.0, 12.0 * self._dpi_scale))
         return Drawing.Font(self._font_icon_family, size, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel)
 
+    def _paint_resources(self) -> tuple[Any, ...]:
+        """(font_label, font_num, font_close, font_icon, colours) for _paint, cached."""
+        import System.Drawing as Drawing  # type: ignore
+
+        pal = self._palette
+        key = (self._dpi_scale, id(pal))
+        if self._paint_cache is not None and self._paint_cache_key == key:
+            return self._paint_cache
+        old = self._paint_cache
+        font_label, font_num, font_close = self._make_fonts()
+        font_icon = self._make_icon_font()
+
+        def col(v: str) -> Any:
+            return Drawing.ColorTranslator.FromHtml(v)
+
+        colours = {
+            "bg": col(pal["bg"]),
+            "elev": col(pal["elevated"]),
+            "hover": col(pal["hover"]),
+            "border": col(pal["border"]),
+            "text": col(pal["text"]),
+            "muted": col(pal["muted"]),
+            "accent": col(pal["accent"]),
+            "accent_bg": col(pal["accent_bg"]),
+            "danger": col(pal.get("danger", "#F87171")),
+            "success": col(pal.get("success", SUCCESS_LIGHT if pal.get("light") else SUCCESS_DARK)),
+        }
+        self._paint_cache = (font_label, font_num, font_close, font_icon, colours)
+        self._paint_cache_key = key
+        if old is not None:
+            for f in old[:4]:
+                if f is not None:
+                    try:
+                        f.Dispose()
+                    except Exception:
+                        pass
+        return self._paint_cache
+
     def _make_fonts(self) -> tuple[Any, Any, Any]:
         import System.Drawing as Drawing  # type: ignore
 
@@ -947,7 +1017,7 @@ class FloatingSelectionTooltip:
 
     def _result_suffix(self) -> str:
         if self._streaming:
-            return "生成中" + "." * ((self._anim_step // 6) % 3 + 1)
+            return "生成中" + "." * (int(time.monotonic() / 0.4) % 3 + 1)
         if self._result_elapsed is not None:
             return f"{self._result_elapsed:.1f}s"
         return ""
@@ -1250,18 +1320,10 @@ class FloatingSelectionTooltip:
             p.CloseFigure()
             return p
 
-        c_bg = Drawing.ColorTranslator.FromHtml(pal["bg"])
-        c_elev = Drawing.ColorTranslator.FromHtml(pal["elevated"])
-        c_hover = Drawing.ColorTranslator.FromHtml(pal["hover"])
-        c_border = Drawing.ColorTranslator.FromHtml(pal["border"])
-        c_text = Drawing.ColorTranslator.FromHtml(pal["text"])
-        c_muted = Drawing.ColorTranslator.FromHtml(pal["muted"])
-        c_accent = Drawing.ColorTranslator.FromHtml(pal["accent"])
-        c_accent_bg = Drawing.ColorTranslator.FromHtml(pal["accent_bg"])
-        c_danger = Drawing.ColorTranslator.FromHtml(pal.get("danger", "#F87171"))
-        c_success = Drawing.ColorTranslator.FromHtml(
-            pal.get("success", SUCCESS_LIGHT if pal.get("light") else SUCCESS_DARK)
-        )
+        font_label, font_num, font_close, font_icon, cols = self._paint_resources()
+        c_bg, c_elev, c_hover, c_border = cols["bg"], cols["elev"], cols["hover"], cols["border"]
+        c_text, c_muted, c_accent, c_accent_bg = cols["text"], cols["muted"], cols["accent"], cols["accent_bg"]
+        c_danger, c_success = cols["danger"], cols["success"]
 
         g.Clear(c_bg)
 
@@ -1271,8 +1333,6 @@ class FloatingSelectionTooltip:
         g.DrawRectangle(pen_outer, 0, 0, fw - 1, fh - 1)
         pen_outer.Dispose()
 
-        font_label, font_num, font_close = self._make_fonts()
-        font_icon = self._make_icon_font()
         flags_left = (
             WF.TextFormatFlags.VerticalCenter
             | WF.TextFormatFlags.Left
@@ -1288,157 +1348,153 @@ class FloatingSelectionTooltip:
             | WF.TextFormatFlags.SingleLine
         )
 
-        try:
-            for idx, (rx, ry, rw, rh, it) in enumerate(self._rects):
-                hovered = idx == self._hover_idx
-                kind = it["kind"]
+        anim_rects: list[tuple[int, int, int, int]] = []
+        self._anim_collect = anim_rects
+        for idx, (rx, ry, rw, rh, it) in enumerate(self._rects):
+            hovered = idx == self._hover_idx
+            kind = it["kind"]
 
-                if kind == "status":
-                    self._paint_status(g, rx, ry, rw, rh, font_label, font_icon, flags_left, flags_center,
-                                       c_bg, c_text, c_muted, c_accent, c_danger, c_success)
-                    continue
+            if kind == "status":
+                self._paint_status(g, rx, ry, rw, rh, font_label, font_icon, flags_left, flags_center,
+                                   c_bg, c_text, c_muted, c_accent, c_danger, c_success)
+                continue
 
-                if kind == "orig_body":
-                    # Original text: quiet panel with an accent rail on the left.
-                    rail = Drawing.SolidBrush(c_border)
-                    g.FillRectangle(rail, int(rx + sc(1)), int(ry + sc(2)), max(2, int(round(sc(2.5)))), int(rh - sc(4)))
-                    rail.Dispose()
-                    continue
+            if kind == "orig_body":
+                # Original text: quiet panel with an accent rail on the left.
+                rail = Drawing.SolidBrush(c_border)
+                g.FillRectangle(rail, int(rx + sc(1)), int(ry + sc(2)), max(2, int(round(sc(2.5)))), int(rh - sc(4)))
+                rail.Dispose()
+                continue
 
-                if kind == "body":
-                    bpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
-                    br_body = Drawing.SolidBrush(c_elev)
-                    g.FillPath(br_body, bpath)
-                    br_body.Dispose()
-                    pen_body = Drawing.Pen(c_border, float(max(1.0, sc(1.0))))
-                    g.DrawPath(pen_body, bpath)
-                    pen_body.Dispose()
-                    bpath.Dispose()
-                    continue
+            if kind == "body":
+                bpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
+                br_body = Drawing.SolidBrush(c_elev)
+                g.FillPath(br_body, bpath)
+                br_body.Dispose()
+                pen_body = Drawing.Pen(c_border, float(max(1.0, sc(1.0))))
+                g.DrawPath(pen_body, bpath)
+                pen_body.Dispose()
+                bpath.Dispose()
+                continue
 
-                if kind in GHOST_KINDS and it.get("style") != "pill":
-                    # Ghost action button (Web UI .act-btn.ghost): no fill or border at
-                    # rest, accent tint on hover, success colour once copied.
-                    copied = bool(it.get("copied"))
-                    fill_col = c_accent_bg if hovered else c_bg
-                    fg_col = c_success if copied else c_accent if hovered else c_muted
-                    if hovered:
-                        gpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
-                        br_g = Drawing.SolidBrush(fill_col)
-                        g.FillPath(br_g, gpath)
-                        br_g.Dispose()
-                        gpath.Dispose()
-                    label = str(it["label"])
-                    label_w = self._measure_text(g, label, font_label)
-                    icon_sz = int(round(sc(12)))
-                    icon_gap = int(round(sc(5)))
-                    content_w = (icon_sz + icon_gap if font_icon is not None else 0) + label_w
-                    cx = int(round(rx + (rw - content_w) / 2.0))
-                    if font_icon is not None:
-                        glyph = ICON_GLYPHS.get("check" if copied else str(it.get("icon", "copy")), "")
-                        WF.TextRenderer.DrawText(
-                            g,
-                            glyph,
-                            font_icon,
-                            Drawing.Rectangle(cx, int(ry), icon_sz, int(rh)),
-                            fg_col,
-                            fill_col,
-                            flags_center,
-                        )
-                        cx += icon_sz + icon_gap
+            if kind in GHOST_KINDS and it.get("style") != "pill":
+                # Ghost action button (Web UI .act-btn.ghost): no fill or border at
+                # rest, accent tint on hover, success colour once copied.
+                copied = bool(it.get("copied"))
+                fill_col = c_accent_bg if hovered else c_bg
+                fg_col = c_success if copied else c_accent if hovered else c_muted
+                if hovered:
+                    gpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
+                    br_g = Drawing.SolidBrush(fill_col)
+                    g.FillPath(br_g, gpath)
+                    br_g.Dispose()
+                    gpath.Dispose()
+                label = str(it["label"])
+                label_w = self._measure_text(g, label, font_label)
+                icon_sz = int(round(sc(12)))
+                icon_gap = int(round(sc(5)))
+                content_w = (icon_sz + icon_gap if font_icon is not None else 0) + label_w
+                cx = int(round(rx + (rw - content_w) / 2.0))
+                if font_icon is not None:
+                    glyph = ICON_GLYPHS.get("check" if copied else str(it.get("icon", "copy")), "")
                     WF.TextRenderer.DrawText(
                         g,
-                        label,
-                        font_label,
-                        Drawing.Rectangle(cx, int(ry), max(1, label_w + int(sc(2))), int(rh)),
+                        glyph,
+                        font_icon,
+                        Drawing.Rectangle(cx, int(ry), icon_sz, int(rh)),
                         fg_col,
                         fill_col,
-                        flags_left,
-                    )
-                    continue
-
-                if kind == "close" and it.get("style") != "pill":
-                    fill_col = c_hover if hovered else c_bg
-                    txt_col = c_text if hovered else c_muted
-                elif kind in ("custom", "cancel") or it.get("style") == "pill":
-                    fill_col = c_accent_bg if hovered else c_elev if kind != "custom" else c_bg
-                    txt_col = c_accent if hovered else c_muted
-                else:
-                    fill_col = c_accent_bg if hovered else c_elev
-                    txt_col = c_accent if hovered else c_text
-
-                path = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
-                brush_fill = Drawing.SolidBrush(fill_col)
-                g.FillPath(brush_fill, path)
-                brush_fill.Dispose()
-
-                if kind == "action" or it.get("style") == "pill" or hovered:
-                    pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
-                    g.DrawPath(pen_btn, path)
-                    pen_btn.Dispose()
-                path.Dispose()
-
-                if kind == "close" and it.get("style") != "pill":
-                    WF.TextRenderer.DrawText(
-                        g,
-                        "×",
-                        font_close,
-                        Drawing.Rectangle(int(rx), int(ry), int(rw), int(rh)),
-                        txt_col,
-                        fill_col,
                         flags_center,
                     )
-                elif it.get("num"):
-                    bx = int(round(rx + sc(6)))
-                    bw = int(round(sc(18)))
-                    bh = int(round(sc(18)))
-                    by = int(round(ry + (rh - bh) / 2.0))
-                    badge_bg = c_accent if hovered else c_bg
-                    bpath = make_round_path(float(bx), float(by), float(bw), float(bh), sc(4.5))
-                    br_b = Drawing.SolidBrush(badge_bg)
-                    g.FillPath(br_b, bpath)
-                    br_b.Dispose()
-                    bpath.Dispose()
+                    cx += icon_sz + icon_gap
+                WF.TextRenderer.DrawText(
+                    g,
+                    label,
+                    font_label,
+                    Drawing.Rectangle(cx, int(ry), max(1, label_w + int(sc(2))), int(rh)),
+                    fg_col,
+                    fill_col,
+                    flags_left,
+                )
+                continue
 
-                    num_col = c_bg if hovered else c_accent
-                    WF.TextRenderer.DrawText(
-                        g,
-                        str(it["num"]),
-                        font_num,
-                        Drawing.Rectangle(bx, by, bw, bh),
-                        num_col,
-                        badge_bg,
-                        flags_center,
-                    )
+            if kind == "close" and it.get("style") != "pill":
+                fill_col = c_hover if hovered else c_bg
+                txt_col = c_text if hovered else c_muted
+            elif kind in ("custom", "cancel") or it.get("style") == "pill":
+                fill_col = c_accent_bg if hovered else c_elev if kind != "custom" else c_bg
+                txt_col = c_accent if hovered else c_muted
+            else:
+                fill_col = c_accent_bg if hovered else c_elev
+                txt_col = c_accent if hovered else c_text
 
-                    tx = bx + bw + int(round(sc(6)))
-                    WF.TextRenderer.DrawText(
-                        g,
-                        str(it["label"]),
-                        font_label,
-                        Drawing.Rectangle(tx, int(ry), max(1, int(rx + rw - tx - sc(2))), int(rh)),
-                        txt_col,
-                        fill_col,
-                        flags_left,
-                    )
-                else:
-                    WF.TextRenderer.DrawText(
-                        g,
-                        str(it["label"]),
-                        font_label,
-                        Drawing.Rectangle(int(rx), int(ry), int(rw), int(rh)),
-                        txt_col,
-                        fill_col,
-                        flags_center,
-                    )
-            if self._is_animating():
-                self._paint_progress_bar(g, fw, fh, c_accent)
-        finally:
-            font_label.Dispose()
-            font_num.Dispose()
-            font_close.Dispose()
-            if font_icon is not None:
-                font_icon.Dispose()
+            path = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
+            brush_fill = Drawing.SolidBrush(fill_col)
+            g.FillPath(brush_fill, path)
+            brush_fill.Dispose()
+
+            if kind == "action" or it.get("style") == "pill" or hovered:
+                pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
+                g.DrawPath(pen_btn, path)
+                pen_btn.Dispose()
+            path.Dispose()
+
+            if kind == "close" and it.get("style") != "pill":
+                WF.TextRenderer.DrawText(
+                    g,
+                    "×",
+                    font_close,
+                    Drawing.Rectangle(int(rx), int(ry), int(rw), int(rh)),
+                    txt_col,
+                    fill_col,
+                    flags_center,
+                )
+            elif it.get("num"):
+                bx = int(round(rx + sc(6)))
+                bw = int(round(sc(18)))
+                bh = int(round(sc(18)))
+                by = int(round(ry + (rh - bh) / 2.0))
+                badge_bg = c_accent if hovered else c_bg
+                bpath = make_round_path(float(bx), float(by), float(bw), float(bh), sc(4.5))
+                br_b = Drawing.SolidBrush(badge_bg)
+                g.FillPath(br_b, bpath)
+                br_b.Dispose()
+                bpath.Dispose()
+
+                num_col = c_bg if hovered else c_accent
+                WF.TextRenderer.DrawText(
+                    g,
+                    str(it["num"]),
+                    font_num,
+                    Drawing.Rectangle(bx, by, bw, bh),
+                    num_col,
+                    badge_bg,
+                    flags_center,
+                )
+
+                tx = bx + bw + int(round(sc(6)))
+                WF.TextRenderer.DrawText(
+                    g,
+                    str(it["label"]),
+                    font_label,
+                    Drawing.Rectangle(tx, int(ry), max(1, int(rx + rw - tx - sc(2))), int(rh)),
+                    txt_col,
+                    fill_col,
+                    flags_left,
+                )
+            else:
+                WF.TextRenderer.DrawText(
+                    g,
+                    str(it["label"]),
+                    font_label,
+                    Drawing.Rectangle(int(rx), int(ry), int(rw), int(rh)),
+                    txt_col,
+                    fill_col,
+                    flags_center,
+                )
+        if self._is_animating():
+            self._paint_progress_bar(g, fw, fh, c_accent)
+        self._anim_rects = anim_rects if self._is_animating() else []
 
     def _paint_progress_bar(self, g: Any, fw: int, fh: int, c_accent: Any) -> None:
         """Indeterminate bar sliding along the bottom edge while a run is in flight."""
@@ -1447,6 +1503,7 @@ class FloatingSelectionTooltip:
         scale = self._dpi_scale
         bar_h = max(2, int(round(2 * scale)))
         seg_w = max(24, int(fw * 0.28))
+        self._anim_collect.append((1, fh - 1 - bar_h, max(1, fw - 2), bar_h))
         phase = (time.monotonic() % BAR_PERIOD_S) / BAR_PERIOD_S
         # ease in-out so the segment glides instead of moving linearly
         eased = phase * phase * (3 - 2 * phase)
@@ -1500,6 +1557,8 @@ class FloatingSelectionTooltip:
             br_dot = Drawing.SolidBrush(dot_col)
             g.FillEllipse(br_dot, x, dot_y, dot_d, dot_d)
             br_dot.Dispose()
+            if self._is_animating():
+                self._anim_collect.append((x - 1, dot_y - 1, dot_d + 2, dot_d + 2))
 
         tx = int(rx + sc(16))
         main = self._status_text
@@ -1518,6 +1577,8 @@ class FloatingSelectionTooltip:
         if suffix:
             sx = tx + main_w + int(sc(8))
             sw = int(rx + rw) - sx
+            if self._is_animating() and sw > 0:
+                self._anim_collect.append((sx, int(ry), sw, int(rh)))
             if sw > 4:
                 WF.TextRenderer.DrawText(
                     g, suffix, font_label, Drawing.Rectangle(sx, int(ry), sw, int(rh)),

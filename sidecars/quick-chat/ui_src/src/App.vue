@@ -10,6 +10,8 @@ import {
   ExternalLink,
   Globe,
   ImagePlus,
+  Maximize2,
+  Minimize2,
   Minus,
   Moon,
   Palette,
@@ -51,6 +53,7 @@ import {
   type SelectionAction,
   type StreamEventPayload,
   type ThemeSkin,
+  type WindowMode,
 } from './types'
 
 const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
@@ -726,6 +729,28 @@ async function handleTogglePin() {
   showToast(settings.value.alwaysOnTop ? '已釘選置頂' : '已取消置頂（點視窗外自動收起）')
 }
 
+const windowMode = ref<WindowMode>('normal')
+
+async function toggleWindowMode(mode: Exclude<WindowMode, 'normal'>) {
+  const api = window.pywebview?.api
+  if (!api?.toggle_window_mode) return
+  const res = await api.toggle_window_mode(mode)
+  windowMode.value = res?.mode ?? 'normal'
+  if (windowMode.value === 'fullscreen') showToast('全螢幕 · F11 或 Esc 離開')
+  focusInput()
+}
+
+async function exitWindowMode() {
+  const res = await window.pywebview?.api.set_window_mode?.('normal')
+  windowMode.value = res?.mode ?? 'normal'
+}
+
+function handleTopbarDblclick(e: MouseEvent) {
+  // Double-click on empty title-bar space, like a native window caption.
+  if ((e.target as HTMLElement).closest('button, input, select, a, [role="button"]')) return
+  void toggleWindowMode('maximized')
+}
+
 async function handleHide() {
   stopSpeaking()
   showModelMenu.value = false
@@ -806,6 +831,12 @@ function handleComposerKeydown(e: KeyboardEvent) {
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'F11') {
+    e.preventDefault()
+    void toggleWindowMode('fullscreen')
+    return
+  }
+
   if (e.key === 'Escape') {
     if (previewImageSrc.value) {
       closeImagePreview()
@@ -818,6 +849,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     } else if (pendingSelection.value) {
       pendingSelection.value = ''
       focusInput()
+    } else if (windowMode.value === 'fullscreen') {
+      void exitWindowMode()
     } else {
       handleHide()
     }
@@ -995,7 +1028,7 @@ onUnmounted(() => {
     <div class="ambient-glow" />
 
     <!-- Top Header (Draggable) -->
-    <header class="topbar pywebview-drag-region">
+    <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
       <div class="preset-strip">
         <button
           v-for="(preset, index) in settings.presets"
@@ -1221,6 +1254,16 @@ onUnmounted(() => {
         >
           <Pin v-if="settings.alwaysOnTop" :size="14" />
           <PinOff v-else :size="14" />
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          :title="windowMode === 'normal' ? '放大視窗（雙擊標題列；F11 全螢幕）' : '還原視窗大小'"
+          @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
+        >
+          <Maximize2 v-if="windowMode === 'normal'" :size="14" />
+          <Minimize2 v-else :size="14" />
         </button>
 
         <button type="button" class="icon-btn" title="設定" @click="showSettings = true">
