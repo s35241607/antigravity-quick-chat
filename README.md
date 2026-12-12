@@ -107,7 +107,7 @@ Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現�
 ### 一鍵安裝
 
 ```powershell
-git clone https://github.com/s35241607/antigravity-quick-chat.git flit
+git clone https://github.com/s35241607/flit.git
 cd flit
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```

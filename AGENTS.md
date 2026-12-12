@@ -9,7 +9,7 @@ Guidance for coding agents and contributors working in this repository. Read `DE
 Flit is a standalone Windows desktop app: a **Python (`pywebview` + Win32 + WinForms)** host with a **Vue 3 + TypeScript** single-file UI bundle. It started as the Antigravity plugin "Antigravity Quick Chat". Only the installer and `storage.migrate_legacy_data()` still read that old layout (once); nothing else may assume Antigravity is installed. Antigravity (`agy`) is one engine among five.
 
 ```text
-antigravity-quick-chat/              # the repo keeps its old name; the product is Flit
+flit/
 ├── DESIGN.md                        # Visual system, tokens, zoom & UX invariants
 ├── AGENTS.md                        # Engineering rules, build/deploy workflow, Windows pitfalls
 ├── install.ps1                      # Install / update into %LOCALAPPDATA%\Programs\Flit: uv venv, data migration, old plugin removal, Start Menu shortcut, autostart
