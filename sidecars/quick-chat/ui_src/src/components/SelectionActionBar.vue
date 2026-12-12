@@ -20,7 +20,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
 </script>
 
 <template>
-  <div class="selection-bar">
+  <div class="selection-bar qc-pop-in">
     <div class="sel-head">
       <div class="sel-title-row">
         <span class="sel-icon"><Sparkles :size="12" /></span>
@@ -52,6 +52,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
         :key="act.id"
         type="button"
         class="sel-action-btn"
+        :style="{ '--i': Math.min(idx, 9) }"
         :title="act.description || act.name"
         @click="emit('run', act)"
       >
@@ -211,7 +212,11 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.13s ease;
+  transition:
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-out);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -220,7 +225,35 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   background: var(--skin-accent-soft);
   border-color: var(--skin-accent);
   color: var(--skin-accent);
+}
+
+/* The number badge lights up with its chip, as on the floating toolbar. */
+.sel-action-btn:hover .sel-num {
+  background: var(--skin-accent);
+  border-color: transparent;
+  color: var(--skin-accent-fg);
+}
+
+/* Full motion: the chips rise in one after another (the bar itself opens with
+   main.css qc-pop-in), lift on hover and sink when pressed. */
+html[data-motion='full'] .sel-action-btn {
+  animation: selChipIn var(--dur-base) var(--ease-out) backwards;
+  animation-delay: calc(60ms + var(--i, 0) * 24ms);
+}
+
+html[data-motion='full'] .sel-action-btn:hover {
   transform: translateY(-1px);
+}
+
+html[data-motion='full'] .sel-action-btn:active {
+  transform: scale(0.95);
+}
+
+@keyframes selChipIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 .sel-num {
@@ -237,6 +270,11 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   font-size: 10px;
   font-weight: 600;
   color: var(--text-secondary);
+  /* The digit switches colour halfway through the badge fill instead of blending:
+     blended, both pass through the same mid colour and the digit vanishes. */
+  transition:
+    background-color var(--dur-fast) ease,
+    color 0s linear calc(var(--dur-fast) / 2);
 }
 
 .sel-act-icon {

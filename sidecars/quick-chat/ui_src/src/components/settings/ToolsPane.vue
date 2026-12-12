@@ -194,19 +194,21 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
             <span>範本</span>
             <ChevronDown :size="12" />
           </button>
-          <div v-if="showPluginTemplateMenu" class="tpl-dropdown">
-            <div class="tpl-head">一鍵加入常用職場擴充</div>
-            <button
-              v-for="tpl in STARTER_CUSTOM_PLUGINS"
-              :key="tpl.cmd"
-              type="button"
-              class="tpl-item"
-              @click="addCustomPlugin(tpl)"
-            >
-              <span class="kw-badge">/{{ tpl.cmd }}</span>
-              <span class="tpl-name">{{ tpl.name }}</span>
-            </button>
-          </div>
+          <Transition name="qc-pop">
+            <div v-if="showPluginTemplateMenu" class="tpl-dropdown">
+              <div class="tpl-head">一鍵加入常用職場擴充</div>
+              <button
+                v-for="tpl in STARTER_CUSTOM_PLUGINS"
+                :key="tpl.cmd"
+                type="button"
+                class="tpl-item"
+                @click="addCustomPlugin(tpl)"
+              >
+                <span class="kw-badge">/{{ tpl.cmd }}</span>
+                <span class="tpl-name">{{ tpl.name }}</span>
+              </button>
+            </div>
+          </Transition>
         </div>
       </div>
 

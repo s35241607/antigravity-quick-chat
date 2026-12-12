@@ -39,17 +39,20 @@ from hotkey import (
     probe_focused_text,
     force_foreground,
     describe_window,
+    get_cursor_point,
     get_foreground_info,
     get_idle_ms,
     get_root_owner,
     get_screen_center,
     get_selection_anchor,
     get_startup_enabled,
+    glass_supported,
     has_win32_caret,
     move_window_to_active_monitor,
     paste_text_to_window,
     resize_window_centered,
     set_app_user_model_id,
+    set_glass_backdrop,
     set_startup_enabled,
     set_window_icon,
     set_window_topmost,
@@ -60,7 +63,7 @@ from hotkey import (
     set_window_rect,
 )
 from plugin_loader import PluginManager
-from selection_tooltip import FloatingSelectionTooltip
+from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
 from storage import (
     clamp_ui_zoom,
     get_data_dir,
@@ -71,6 +74,14 @@ from storage import (
     save_settings,
 )
 from tts_engine import synthesize_data_url
+from window_switcher import (
+    WindowSwitcher,
+    bring_to_front,
+    input_blocked,
+    monitor_of,
+    move_to_monitor_at,
+    prepare_activation,
+)
 
 # Rotating: the log records every show / hide / blur and used to grow without bound.
 logging.basicConfig(
@@ -90,6 +101,8 @@ log = logging.getLogger("quick-chat")
 WINDOW_TITLE = "Antigravity Quick Chat"
 WINDOW_WIDTH = 740
 WINDOW_HEIGHT = 600
+# Form and WebView2 background while the page loads, and whenever glass is off.
+WINDOW_BG = "#0e1117"
 # Minimum unscaled layout CSS dimensions so topbar, ModelPicker, and Settings never break.
 MIN_LAYOUT_WIDTH = 520
 MIN_LAYOUT_HEIGHT = 380
@@ -209,6 +222,18 @@ class JsApi:
     def paste_to_previous(self, text: str) -> dict[str, Any]:
         return self._app.paste_to_previous(text)
 
+    def list_windows(self) -> dict[str, Any]:
+        return self._app.list_windows()
+
+    def get_window_icons(self, hwnds: list[Any]) -> dict[str, str]:
+        return self._app.get_window_icons(hwnds)
+
+    def switch_window(self, hwnd: Any, mode: str = "") -> dict[str, Any]:
+        return self._app.switch_window(hwnd, mode)
+
+    def paste_to_window(self, hwnd: Any, text: str) -> dict[str, Any]:
+        return self._app.paste_to_window(hwnd, text)
+
     def reload_plugins(self) -> list[dict[str, Any]]:
         return self._app.reload_plugins()
 
@@ -234,6 +259,9 @@ class JsApi:
 
     def preview_theme(self, skin_id: str) -> None:
         self._app.preview_theme(skin_id)
+
+    def set_glass(self, on: Any) -> dict[str, Any]:
+        return self._app.set_glass(on)
 
     def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
         self._app.preview_zoom(zoom, scale_window)
@@ -272,6 +300,7 @@ class QuickChatApp:
         self._is_resizing: bool = False
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
+        self._glass_on = False  # acrylic backdrop currently shown (see set_glass)
         self._prev_hwnd: int = 0
         # Screen point of the last selection hotkey (caret / focused box / cursor),
         # so windows opened from the selection flow stay on that monitor.
@@ -296,14 +325,13 @@ class QuickChatApp:
             auto_clean=bool(self.settings.get("autoCleanConversations", True)),
             anthropic_api_key=str(self.settings.get("anthropicApiKey") or ""),
         )
+        self.switcher = WindowSwitcher(os.getpid(), get_data_dir() / "switcher_stats.json")
         self.hotkeys = MultiHotkeyManager(
-            bindings={
-                "toggle": self.settings.get("hotkey", "Alt+Space"),
-                "translate": self.settings.get("translateHotkey", "Alt+E"),
-            },
+            bindings=self._hotkey_bindings(),
             callbacks={
                 "toggle": self.toggle_window,
                 "translate": self.trigger_selection_translate,
+                "switch": self.open_window_switcher,
             },
         )
         self.plugin_manager = PluginManager(
@@ -324,6 +352,12 @@ class QuickChatApp:
                 pid, describe_window(hwnd, pid)
             ),
             on_continue_result=self._on_tooltip_continue,
+            # The page's motion level (settings + Windows animation effects + contrast).
+            get_motion=lambda: resolve_motion(
+                self.settings.get("motionLevel"),
+                str(self.settings.get("theme") or ""),
+                system_reduced_motion(),
+            ),
         )
 
     def _emit_to_js(self, payload: dict[str, Any]) -> None:
@@ -355,6 +389,22 @@ class QuickChatApp:
         presets = self.settings.get("presets", [])
         return presets[0] if presets else {}
 
+    def _hotkey_bindings(self) -> dict[str, str]:
+        return {
+            "toggle": self.settings.get("hotkey", "Alt+Space"),
+            "translate": self.settings.get("translateHotkey", "Alt+E"),
+            "switch": self.settings.get("switchHotkey", "Alt+W"),
+        }
+
+    def _hotkey_statuses(self) -> dict[str, Any]:
+        """Registration result of each global hotkey, as the UI banner reads it."""
+        out: dict[str, Any] = {}
+        for name, prefix in (("toggle", "hotkey"), ("translate", "translateHotkey"), ("switch", "switchHotkey")):
+            ok, err = self.hotkeys.get_status(name)
+            out[f"{prefix}Active"] = ok
+            out[f"{prefix}Error"] = err
+        return out
+
     def _public_settings(self) -> dict[str, Any]:
         """Settings as sent to the WebView: secrets blanked, plus `<key>Set` flags."""
         public = dict(self.settings)
@@ -364,8 +414,6 @@ class QuickChatApp:
         return public
 
     def get_initial_state(self) -> dict[str, Any]:
-        toggle_ok, toggle_err = self.hotkeys.get_status("toggle")
-        trans_ok, trans_err = self.hotkeys.get_status("translate")
         return {
             "settings": self._public_settings(),
             "models": self.models,
@@ -373,10 +421,8 @@ class QuickChatApp:
             "engineIcons": engine_icons(),
             "externalPlugins": self.external_plugins,
             "pluginsDir": str(get_plugins_dir()),
-            "hotkeyActive": toggle_ok,
-            "hotkeyError": toggle_err,
-            "translateHotkeyActive": trans_ok,
-            "translateHotkeyError": trans_err,
+            "glassSupported": glass_supported(),
+            **self._hotkey_statuses(),
         }
 
     def reload_plugins(self) -> list[dict[str, Any]]:
@@ -424,6 +470,51 @@ class QuickChatApp:
         hwnd = self._get_native_hwnd()
         if hwnd:
             apply_window_chrome(hwnd, dark=not is_light_skin(skin_id))
+
+    def set_glass(self, on: Any) -> dict[str, Any]:
+        """Windows 11 acrylic behind the page (DESIGN.md "Glass"), or the opaque window.
+        The page asks (setting, preview, theme) and turns see-through only once this
+        reports active; it goes opaque again before asking for off. The form and WebView2
+        colours belong to the UI thread; the acrylic tint follows apply_window_chrome's
+        dark flag."""
+        want = on is True and glass_supported()
+        window = self.window
+        native = getattr(window, "native", None) if window else None
+        hwnd = self._get_native_hwnd()
+        if native is None or not hwnd:
+            return {"active": False}
+        result = {"active": False}
+
+        def _apply() -> None:
+            try:
+                from System.Drawing import Color, ColorTranslator  # type: ignore
+
+                accepted = set_glass_backdrop(hwnd, want)
+                if want and not accepted:
+                    set_glass_backdrop(hwnd, False)
+                glass = want and accepted
+                opaque = ColorTranslator.FromHtml(WINDOW_BG)
+                native.BackColor = Color.Black if glass else opaque
+                browser = getattr(native, "webview", None)
+                if browser is not None:
+                    browser.DefaultBackgroundColor = Color.Transparent if glass else opaque
+                result["active"] = glass
+            except Exception:
+                log.exception("glass backdrop failed")
+
+        try:
+            if native.InvokeRequired:
+                from System import Action  # type: ignore
+
+                native.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception:
+            log.exception("glass backdrop: UI thread call failed")
+        if result["active"] != self._glass_on:
+            self._glass_on = result["active"]
+            log.info("glass backdrop %s", "on" if self._glass_on else "off")
+        return result
 
     def _suppress_blur(self, seconds: float = 2.0) -> None:
         self._suppress_blur_until = max(self._suppress_blur_until, time.monotonic() + seconds)
@@ -702,8 +793,7 @@ class QuickChatApp:
 
     def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
         old_keys = (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or "")
-        old_hotkey = self.settings.get("hotkey", "Alt+Space")
-        old_trans_hk = self.settings.get("translateHotkey", "Alt+E")
+        old_bindings = self._hotkey_bindings()
         old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
         old_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
         old_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
@@ -762,23 +852,17 @@ class QuickChatApp:
             except Exception:
                 pass
 
-        new_hotkey = self.settings.get("hotkey", "Alt+Space")
-        new_trans_hk = self.settings.get("translateHotkey", "Alt+E")
-        if new_hotkey != old_hotkey or new_trans_hk != old_trans_hk:
-            self.hotkeys.update_hotkeys({"toggle": new_hotkey, "translate": new_trans_hk})
-            if self.tray:
-                self.tray.title = f"Antigravity Quick Chat ({new_hotkey})"
+        new_bindings = self._hotkey_bindings()
+        if new_bindings != old_bindings:
+            self.hotkeys.update_hotkeys(new_bindings)
+            if self.tray and new_bindings["toggle"] != old_bindings["toggle"]:
+                self.tray.title = f"Antigravity Quick Chat ({new_bindings['toggle']})"
 
-        toggle_ok, toggle_err = self.hotkeys.get_status("toggle")
-        trans_ok, trans_err = self.hotkeys.get_status("translate")
         return {
             "ok": True,
             "geminiApiKeySet": bool(self.settings.get("geminiApiKey")),
             "anthropicApiKeySet": bool(self.settings.get("anthropicApiKey")),
-            "hotkeyActive": toggle_ok,
-            "hotkeyError": toggle_err,
-            "translateHotkeyActive": trans_ok,
-            "translateHotkeyError": trans_err,
+            **self._hotkey_statuses(),
             "launchAtLogin": actual_startup,
         }
 
@@ -791,11 +875,27 @@ class QuickChatApp:
                 return
             # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
             self.visible = False
+        self._park_page_for_hide(window)
         try:
             log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
             window.hide()
         except Exception:
             log.exception("hide_window failed")
+
+    @staticmethod
+    def _park_page_for_hide(window: Any) -> None:
+        """Let the page pause its animations and turn the shell transparent before the
+        window goes: WebView2 keeps the page "visible" after Form.Hide() and shows the
+        last painted frame on the next Show, so the parked frame must be painted first."""
+        native = getattr(window, "native", None)
+        # evaluate_js waits on the UI thread, so from the UI thread itself it would deadlock.
+        if native is None or not native.InvokeRequired:
+            return
+        try:
+            if window.evaluate_js("window.__quickChatWillHide ? window.__quickChatWillHide() : 0"):
+                time.sleep(0.03)  # about two frames for the parked frame to be composed
+        except Exception:
+            log.debug("will-hide hook failed", exc_info=True)
 
     def _get_native_hwnd(self) -> int:
         try:
@@ -1038,6 +1138,83 @@ class QuickChatApp:
                 self.show_window()
         finally:
             self._toggle_lock.release()
+
+    # --- window switcher (switch hotkey / "/w") -------------------------------------------
+    # Titles are private: they go to the WebView only, never to the log.
+
+    def open_window_switcher(self) -> None:
+        """Switch hotkey: show Quick Chat with the window list. Pressed again while it is
+        in front, the list moves its selection on, like a second Alt+Tab."""
+        if not self._toggle_lock.acquire(blocking=False):
+            log.info("open_window_switcher ignored (busy)")
+            return
+        try:
+            own_hwnd = self._get_native_hwnd()
+            in_front = bool(self.visible and own_hwnd and get_foreground_info()[0] == own_hwnd)
+            log.info("open_window_switcher (in front=%s)", in_front)
+            if not in_front:
+                self.show_window()
+            self._emit_action_to_js({"type": "openWindowSwitcher", "refresh": not in_front})
+        finally:
+            self._toggle_lock.release()
+
+    def list_windows(self) -> dict[str, Any]:
+        prev = self._prev_hwnd
+        current = {h for h in (prev, get_root_owner(prev)) if h}
+        try:
+            return self.switcher.list_windows(current, monitor_of(self._get_native_hwnd()))
+        except Exception:
+            log.exception("list_windows failed")
+            return {"ok": False, "error": "無法列出視窗", "windows": []}
+
+    def get_window_icons(self, hwnds: list[Any]) -> dict[str, str]:
+        try:
+            return self.switcher.icons(hwnds if isinstance(hwnds, list) else [])
+        except Exception:
+            log.exception("get_window_icons failed")
+            return {}
+
+    def _window_center(self) -> tuple[int, int] | None:
+        rect = get_window_rect(self._get_native_hwnd())
+        if not rect:
+            return get_cursor_point()
+        left, top, right, bottom = rect
+        return (left + right) // 2, (top + bottom) // 2
+
+    def switch_window(self, hwnd: Any, mode: str = "") -> dict[str, Any]:
+        """Activate a window from the last listing. mode "move-here" first brings it onto
+        the monitor Quick Chat is on. A refusal keeps Quick Chat open to show why."""
+        target = self.switcher.checked(hwnd)
+        if not target:
+            return {"ok": False, "gone": True, "error": "這個視窗已經關閉了"}
+        if mode == "move-here":
+            if input_blocked(target):
+                return {"ok": False, "error": "這個視窗以系統管理員身分執行，無法搬移；按 Enter 可直接切過去"}
+            point = self._window_center()
+            if point and not move_to_monitor_at(target, point):
+                return {"ok": False, "error": "無法把這個視窗搬到這個螢幕；按 Enter 可直接切過去"}
+        if not bring_to_front(target):
+            return {"ok": False, "error": "Windows 沒有讓這個視窗切到前景"}
+        self.hide_window()
+        self.switcher.record_use(target)
+        return {"ok": True}
+
+    def paste_to_window(self, hwnd: Any, text: str) -> dict[str, Any]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "沒有可貼上的回覆"}
+        target = self.switcher.checked(hwnd)
+        if not target:
+            return {"ok": False, "gone": True, "error": "這個視窗已經關閉了"}
+        if input_blocked(target):
+            # Windows drops keys sent to an elevated window: leave the paste to the user.
+            copy_to_clipboard(cleaned)
+            return {
+                "ok": False,
+                "error": "這個視窗以系統管理員身分執行，無法自動貼上；回覆已複製，按 Enter 切過去後再貼上",
+            }
+        self.switcher.record_use(target)
+        return self._paste_to(prepare_activation(target), cleaned)
 
     @staticmethod
     def _extract_clean_replacement(raw: str) -> str:
@@ -1395,14 +1572,17 @@ class QuickChatApp:
         cleaned = (text or "").strip()
         if not cleaned:
             return {"ok": False, "error": "沒有可貼上的內容"}
-        target_hwnd = self._prev_hwnd
+        return self._paste_to(self._prev_hwnd, cleaned)
+
+    def _paste_to(self, target_hwnd: int, text: str) -> dict[str, Any]:
+        """Hide Quick Chat, then paste `text` into `target_hwnd` (it is on the clipboard
+        either way)."""
         self.hide_window()
         if not target_hwnd:
-            copy_to_clipboard(cleaned)
+            copy_to_clipboard(text)
             return {"ok": False, "error": "已複製到剪貼簿，但找不到先前的視窗"}
-        ok = paste_text_to_window(target_hwnd, cleaned)
-        if ok:
-            log.info("paste_to_previous succeeded (hwnd=%s)", target_hwnd)
+        if paste_text_to_window(target_hwnd, text):
+            log.info("paste succeeded (hwnd=%s)", target_hwnd)
             return {"ok": True}
         return {"ok": False, "error": "已複製到剪貼簿，但無法自動貼回原視窗"}
 
@@ -1498,15 +1678,18 @@ class QuickChatApp:
             easy_drag=False,
             on_top=bool(self.settings.get("alwaysOnTop", True)),
             hidden=not self.show_on_start,
-            background_color="#0e1117",
+            # Never transparent=True for glass: pywebview then forces Show() on navigation,
+            # which breaks the hidden start. set_glass() switches the colours at runtime.
+            background_color=WINDOW_BG,
         )
         self.window.events.closing += self._on_window_closing
 
         def _on_started() -> None:
             log.info(
-                "webview started; hotkeys toggle=%s translate=%s",
+                "webview started; hotkeys toggle=%s translate=%s switch=%s",
                 self.settings.get("hotkey"),
                 self.settings.get("translateHotkey"),
+                self.settings.get("switchHotkey"),
             )
             self.hotkeys.start()
             log.info("hotkey statuses: %s", self.hotkeys.statuses)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import {
+  AppWindow,
   History,
   KeyRound,
   Keyboard,
@@ -12,7 +13,17 @@ import ModelSelect from '../ModelSelect.vue'
 import { useSettingsContext } from './context'
 import { callApi } from '../../utils/bridge'
 
-const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota, hotkeyError, translateHotkeyError } = useSettingsContext()
+const {
+  draft,
+  models,
+  quotaGroups,
+  engineIcons,
+  refreshingQuota,
+  refreshQuota,
+  hotkeyError,
+  translateHotkeyError,
+  switchHotkeyError,
+} = useSettingsContext()
 
 type SecretKey = 'geminiApiKey' | 'anthropicApiKey'
 
@@ -80,6 +91,15 @@ const idleOptions: SelectOption[] = [
           </span>
           <HotkeyRecorder v-model="draft.translateHotkey" :allow-empty="true" />
           <small v-if="translateHotkeyError" class="hint-error">{{ translateHotkeyError }}</small>
+        </div>
+        <div class="field">
+          <span class="label-inline">
+            <AppWindow :size="12" />
+            打字切換視窗
+          </span>
+          <HotkeyRecorder v-model="draft.switchHotkey" :allow-empty="true" />
+          <small v-if="switchHotkeyError" class="hint-error">{{ switchHotkeyError }}</small>
+          <small v-else class="toggle-desc">也可在輸入框打 /w；清空即停用熱鍵</small>
         </div>
       </div>
     </div>

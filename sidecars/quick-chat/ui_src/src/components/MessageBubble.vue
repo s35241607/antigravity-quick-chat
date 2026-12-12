@@ -529,7 +529,7 @@ function handleMarkdownClick(event: MouseEvent) {
             />
             <div v-if="message.streaming && !message.content" class="thinking-bar">
               <span class="pulse-dot" :style="{ background: presetAccent }" />
-              <span>思考中</span>
+              <span class="thinking-label">思考中</span>
               <span class="wait-secs">{{ waitSeconds }}s</span>
             </div>
             <span v-else-if="message.streaming" class="stream-cursor" />
@@ -568,6 +568,11 @@ function handleMarkdownClick(event: MouseEvent) {
 
 .msg-block:last-child {
   margin-bottom: 6px;
+}
+
+/* Scoped CSS tags only the last compound, so the html[...] ancestor needs no :global(). */
+html[data-motion='off'] .msg-block {
+  animation: none;
 }
 
 .msg-block button,
@@ -978,6 +983,32 @@ function handleMarkdownClick(event: MouseEvent) {
   font-size: 12.5px;
   color: var(--text-muted);
   padding: 2px 0;
+}
+
+/* Full motion: a light sweeps across 思考中 while the model has not answered yet. */
+html[data-motion='full'] .thinking-label {
+  background: linear-gradient(
+    90deg,
+    var(--text-muted) 0%,
+    var(--text-muted) 38%,
+    var(--text-primary) 50%,
+    var(--text-muted) 62%,
+    var(--text-muted) 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinkingSweep 1.8s linear infinite;
+}
+
+@keyframes thinkingSweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
 }
 
 .pulse-dot {

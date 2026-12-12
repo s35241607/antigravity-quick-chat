@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,7 +25,32 @@ dwmapi = getattr(ctypes.windll, "dwmapi", None)
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWA_BORDER_COLOR = 34
+DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMWCP_ROUND = 2
+DWMSBT_AUTO = 0
+DWMSBT_TRANSIENTWINDOW = 3  # the acrylic Windows 11 uses for flyouts and menus
+# DWMWA_SYSTEMBACKDROP_TYPE exists from Windows 11 22H2 on.
+GLASS_MIN_BUILD = 22621
+
+# Private dwmapi with declared argtypes for set_glass_backdrop: the shared
+# ctypes.windll.dwmapi above is also pywebview's.
+try:
+    _dwm = ctypes.WinDLL("dwmapi")
+    _dwm.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    _dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+    _dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    _dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+except (OSError, AttributeError):
+    _dwm = None
+
+
+class _MARGINS(ctypes.Structure):
+    _fields_ = [
+        ("cxLeftWidth", ctypes.c_int),
+        ("cxRightWidth", ctypes.c_int),
+        ("cyTopHeight", ctypes.c_int),
+        ("cyBottomHeight", ctypes.c_int),
+    ]
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
@@ -91,6 +117,13 @@ kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWS
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
 user32.LoadImageW.argtypes = [
@@ -642,17 +675,28 @@ def get_idle_ms() -> int:
     return (int(kernel32.GetTickCount()) - int(info.dwTime)) & 0xFFFFFFFF
 
 
+def get_process_image(pid: int) -> str:
+    """Full path of a process's executable; '' when it cannot be read."""
+    if not pid:
+        return ""
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
 def describe_window(hwnd: int, pid: int) -> str:
     """'exe | class | title' for logging which window took the foreground."""
     exe = "?"
     try:
-        h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if h:
-            buf = ctypes.create_unicode_buffer(520)
-            n = wintypes.DWORD(520)
-            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
-                exe = buf.value
-            kernel32.CloseHandle(h)
+        exe = get_process_image(pid) or "?"
         cls = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(wintypes.HWND(hwnd), cls, 256)
         title = ctypes.create_unicode_buffer(256)
@@ -1373,6 +1417,37 @@ def apply_window_chrome(hwnd: int, dark: bool = True) -> None:
         )
     except Exception:
         pass
+
+
+def glass_supported(build: int | None = None) -> bool:
+    """Whether DWM offers the acrylic system backdrop (Windows 11 22H2 and later)."""
+    if build is None:
+        try:
+            build = sys.getwindowsversion().build
+        except AttributeError:  # not Windows
+            return False
+    return build >= GLASS_MIN_BUILD
+
+
+def set_glass_backdrop(hwnd: int, on: bool) -> bool:
+    """On: acrylic behind the whole client area, showing wherever the window paints black.
+    Off: pywebview's own 1 px frame margins (they keep the drop shadow) and no backdrop.
+    True when DWM accepted both calls. The caller swaps the form and WebView2 background
+    colours on the UI thread; the backdrop itself only shows while the window is active
+    (an inactive one gets a flat fallback colour from Windows)."""
+    if not hwnd or _dwm is None:
+        return False
+    edge = -1 if on else 1
+    margins = _MARGINS(edge, edge, edge, edge)
+    kind = ctypes.c_int(DWMSBT_TRANSIENTWINDOW if on else DWMSBT_AUTO)
+    try:
+        extended = _dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+        backdrop = _dwm.DwmSetWindowAttribute(
+            hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(kind), ctypes.sizeof(kind)
+        )
+    except OSError:
+        return False
+    return extended == 0 and backdrop == 0
 
 
 def copy_to_clipboard(text: str) -> None:

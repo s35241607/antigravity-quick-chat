@@ -69,7 +69,7 @@ onUnmounted(() => {
       <ChevronDown :size="13" class="cselect-chev" />
     </button>
 
-    <transition name="pop">
+    <transition name="qc-pop">
       <div v-if="open" class="cselect-menu">
         <button
           v-for="opt in options"
@@ -182,15 +182,5 @@ onUnmounted(() => {
 .cselect-check {
   color: var(--skin-accent);
   flex-shrink: 0;
-}
-
-.pop-enter-active,
-.pop-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
-}
-.pop-enter-from,
-.pop-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
 }
 </style>

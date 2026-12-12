@@ -6,7 +6,7 @@ This document defines the visual language, interaction standards, and layout inv
 
 ## 1. Product Philosophy
 
-Antigravity Quick Chat is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E`) modeled after calm, high-density desktop tools:
+Antigravity Quick Chat is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E` / `Alt+W`) modeled after calm, high-density desktop tools:
 
 - **Zero-friction invocation**: Instant popup, immediate composer focus, full keyboard operability (`↑/↓`, `Tab`, `Enter`, `1–9`, `Esc`).
 - **Calm, glanceable hierarchy**: Dark/light surface elevation + subtle specular highlights (`--specular`) + restrained accent color (`--skin-accent`). Avoid loud gradients, bloated headers, or nested scrolling sidebars.
@@ -38,7 +38,7 @@ All themes live in `sidecars/quick-chat/ui_src/src/styles/main.css` (9 Dark + 9 
 | Status | `--success`, `--warning`, `--danger`, `--danger-soft` | Quota health, JWT validity, destructive actions |
 | Specular edge | `--specular` | Top inner highlight on elevated surfaces |
 
-Native Win32 surfaces (`app.py`, `selection_tooltip.py`) must call `apply_window_chrome(hwnd, dark=...)` so Windows 11 rounded corners (`DWMWCP_ROUND`) and border color match the active theme.
+Native Win32 surfaces (`app.py`, `selection_tooltip.py`) must call `apply_window_chrome(hwnd, dark=...)` so Windows 11 rounded corners (`DWMWCP_ROUND`) and border color match the active theme. With glass on (section 6), the same dark flag picks the acrylic tint.
 
 ---
 
@@ -88,14 +88,17 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 - **Two-column layout**: Fixed left navigation rail (`152px`) + full-width right pane with a clear section title and 1-line plain-language subtitle.
 - **No double-nested sidebars**: Manage collections (presets, web shortcuts, selection actions) via a horizontal selectable chip strip at the top of the right pane so forms always get full width.
 - **Progressive disclosure**: Show only essential fields by default (e.g., Name, `/keyword`, URL template); tuck optional/technical fields (home URL, regex auto-pattern) into collapsible `進階選項` with 1-click preset chips.
-- **Live preview & safe cancellation**: Theme, zoom, and URL templates preview live; cancelling Settings MUST revert previewed theme and zoom state back to saved values. Show an `尚有未儲存變更` dot in the footer whenever draft differs from saved settings.
+- **Live preview & safe cancellation**: Theme, zoom, motion level, ambience, glass and URL templates preview live; cancelling Settings MUST revert every previewed value back to the saved one. Show an `尚有未儲存變更` dot in the footer whenever draft differs from saved settings.
+- **Say why an option is inert**: an option that cannot take effect right now (ambience below full motion, glass on Windows 10, either in the contrast theme) stays clickable, turns `.muted`, and its description states the reason instead of the usual text.
+- **Show, don't describe**: an option whose effect is visual gets a thumbnail, like the theme cards: the motion levels (`settings/MotionPreview.vue`), ambience (the real `ThemeAmbience` in `preview` mode) and glass (`settings/GlassPreview.vue`). Thumbnails are still frames and play only while hovered or keyboard-focused (a `移到卡片上預覽` hint says so); descriptions stay one short line of what the user will see.
 
 ### Keyboard & Layered Escape Hierarchy
 - `Esc` dismisses strictly one layer at a time:
-  1. Image Lightbox → 2. Dropdown Popover → 3. Settings Modal → 4. In-Window Selection Bar → 5. Hide Window.
+  1. Image Lightbox → 2. Overlay or Popover (shortcut help, theme menu, history) → 3. Settings Modal → 4. Window Switcher (back to the chat, draft restored) → 5. In-Window Selection Bar → 6. Hide Window (full screen exits first).
 - Core shortcuts must remain consistent across views:
   - `Alt+Space`: Toggle window
   - `Alt+E`: Trigger selection action (floating tooltip / in-window bar / direct translate)
+  - `Alt+W` (or `/w` in the composer): Type to switch windows; pressing it again moves the selection down, like `Alt+Tab`. In the list: `Enter` switch · `Ctrl+Enter` switch and paste the latest reply · `Shift+Enter` bring the window to this monitor · `Alt+1..9` pick directly
   - `1–9`: Execute selection action immediately (both in floating tooltip and in-window bar when composer is empty)
   - `Ctrl + 1..9`: Switch preset tabs
   - `Ctrl + + / - / 0` & `Ctrl + Wheel`: Zoom in/out/reset
@@ -107,3 +110,33 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 - Keep card titles short enough to stay on **one single line** (3–6 Chinese characters for mode cards and floating tooltip buttons).
 - Avoid exposing raw developer jargon in primary labels; explain placeholders inline via clickable helper pills (e.g., `+ {q} 搜尋詞`, `+ {raw} 原文`).
 - **Interactive Range Sliders**: Never resize the native window or mutate root CSS `zoom` on every `@input` drag tick (which shifts the slider under the cursor and causes flicker). Update only the numeric readout during `@input`, and apply zoom/window resize once on `@change` (mouse/keyboard commit).
+
+---
+
+## 6. Motion, Ambience & Glass
+
+Effects must stay calm and cost nothing while Quick Chat is hidden or idle.
+
+### Motion
+- **Tokens** (`main.css` `:root`): `--ease-out`, `--ease-spring`, `--dur-fast` (`120ms`), `--dur-base` (`180ms`), `--dur-slow` (`320ms`). Use them instead of ad-hoc timings.
+- **Levels**: the `motionLevel` setting is `full` / `reduced` / `off`. `App.vue` writes the effective level to `<html data-motion>`; `resolveMotion()` (`utils/motion.ts`) lowers `full` to `reduced` when Windows animation effects are off (`prefers-reduced-motion`) and in the `contrast` theme.
+  - Decorative effects are written only under `html[data-motion='full']`. `reduced` keeps plain fades; `off` drops transitions and one-shot animations.
+  - Progress indicators (spinners, stop ring, busy pulse, streaming cursor) run at every level.
+- **Cheap properties**: animate `transform` and `opacity`. The deliberate exceptions are the composer's conic border while generating (`@property --qc-angle`), the theme reveal's `clip-path` (one `460ms` view transition), and the width of the absolutely positioned tab indicator. Never animate `filter: blur()` or `backdrop-filter`; soft edges come from `radial-gradient`.
+- **Nothing runs unseen**: infinite animations exist only while needed (generation, ambience). The host's will-hide hook sets `html[data-paused]` (WebView2 keeps the page "visible" after `Form.Hide()`), which pauses every animation, and parks the shell transparent (`data-enter='pre'`) so the next show fades in instead of flashing the last frame. The streaming text reveal runs a frame loop only while text is waiting.
+- **Theme change**: a circle spreading from the last press (View Transitions) at full motion; an instant switch otherwise, while hidden, and whenever glass is enabled.
+- **One opening for every popup** (`main.css`): dropdowns, popovers and menus use `<Transition name="qc-pop">` (`qc-pop-up` when they open upward): a `120ms` fade, plus at full motion a spring from `6px` off and `0.95` scale; they close in `120ms`. `--pop-origin` on the element moves the origin to the corner nearest the trigger (`ModelSelect` computes it). Panels whose rows vanish with their data (slash palette, window switcher, selection bar) use the mount-only `.qc-pop-in` / `.qc-pop-in-up`; modals use `.qc-fade-in` on the backdrop and `.qc-modal-in` on the card. A new popup reuses these instead of its own keyframes.
+- **Inverting colours**: when a hover swaps a pair of colours (a number badge's fill and its digit), switch the text colour halfway through instead of blending both; blended, they meet in the middle and the digit vanishes.
+- **Native selection toolbar** (`selection_tooltip.py`) follows the same level: `resolve_motion()` mirrors `resolveMotion()` (Windows animation effects via `SPI_GETCLIENTAREAANIMATION`, the `contrast` theme). Full: the window fades in (`120ms`) while moving `6px` out of the selection (`180ms`), the chips appear one after another like `SelectionActionBar.vue` (`60ms` lead, `24ms` apart), hover colours fade (`120ms`) and a confirmation toast fades out (`160ms`). Reduced: fades only. Off: instant. Hiding is always instant, so focus returns to the target app at once. Its frame timer runs only while something moves, and an opening's clocks start at the first frame that reaches the screen (showing and activating the window can take longer than the fade).
+
+### Ambience (`ambientEffects`, off by default)
+- `ThemeAmbience.vue` draws one layer behind the content (`pointer-events: none`, `contain: strict`), at full motion only, never in the `contrast` theme.
+- One effect per theme family: aurora drift, falling sakura petals (both sakura themes), terminal scanlines with a slow sweep, cyberpunk scanlines with a rare neon flicker, twinkling stars (midnight, oled), and a slow glow breathe for the rest.
+- Keep it faint: solid shapes (blobs, petals) at most `0.25` opacity, small points (stars) at most `0.45`; layers that reuse the theme's own faint `--skin-glow` may go to about `0.55`.
+- Paused (`.idle`) whenever Quick Chat is not the foreground window, by `data-paused` when hidden, and while Settings is open (the blurred modal backdrop would repaint every frame); the Appearance card plays the effect in its thumbnail instead, at a faster tempo, only while hovered or focused.
+
+### Glass (`glassBackdrop`, off by default)
+- Windows 11 22H2+ acrylic (`DWMSBT_TRANSIENTWINDOW`, the flyout material) behind the page. It shows only while the window is active; Windows draws a flat fallback colour otherwise.
+- Only the window background lets it through: `#app` at 80% `--bg-root` (under the shell, so a parked shell still shows the tint) and the action bar at 86% `--bg-surface`. Cards, bubbles, the composer, popovers and modals stay opaque for legibility.
+- Order: the page sets `html[data-glass]` only after the host reports glass active, and turning it off goes opaque before calling the host. Never a see-through page over an opaque window.
+- Off in the `contrast` theme. While glass is on, WebView2 renders text with grayscale smoothing instead of ClearType; the setting's description says text edges get slightly softer (`文字邊緣略柔和`) and its tooltip names the cause.

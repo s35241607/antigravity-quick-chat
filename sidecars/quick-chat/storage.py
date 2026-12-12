@@ -115,6 +115,7 @@ NEW_TRANSLATE_PROMPT = (
 MIN_UI_ZOOM = 70
 MAX_UI_ZOOM = 150
 DEFAULT_UI_ZOOM = 100
+MOTION_LEVELS = ("full", "reduced", "off")
 
 DEFAULT_WEB_SHORTCUTS: list[dict[str, Any]] = [
     {
@@ -194,10 +195,18 @@ DEFAULT_SELECTION_ACTIONS: list[dict[str, Any]] = [
 DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey": "Alt+Space",
     "translateHotkey": "Alt+E",
+    # Opens the window switcher; "" turns the hotkey off (the /w command still works).
+    "switchHotkey": "Alt+W",
     "selectionActionMode": "tooltip",
     "theme": "midnight",
     "uiZoom": DEFAULT_UI_ZOOM,
     "scaleWindowWithZoom": True,
+    # full: every effect; reduced: fades only; off: no transitions (progress indicators stay).
+    "motionLevel": "full",
+    # Per-theme background effects (aurora, petals, ...); they run only at full motion.
+    "ambientEffects": False,
+    # Windows 11 acrylic behind the window background (app.py set_glass).
+    "glassBackdrop": False,
     "windowWidth": 0,
     "windowHeight": 0,
     "alwaysOnTop": True,
@@ -479,6 +488,14 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         settings["theme"] = "midnight"
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
+    if settings.get("motionLevel") not in MOTION_LEVELS:
+        settings["motionLevel"] = "full"
+    # Opt-in only: anything but a real true (e.g. a hand-typed "false") means off.
+    settings["ambientEffects"] = settings.get("ambientEffects") is True
+    settings["glassBackdrop"] = settings.get("glassBackdrop") is True
+    if not isinstance(settings.get("switchHotkey"), str):
+        settings["switchHotkey"] = "Alt+W"
+    settings["switchHotkey"] = settings["switchHotkey"].strip()[:64]
     settings["windowWidth"] = _sanitize_window_dim(settings.get("windowWidth", 0), 420, 3840)
     settings["windowHeight"] = _sanitize_window_dim(settings.get("windowHeight", 0), 340, 2160)
     if settings.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):

@@ -388,13 +388,26 @@ export interface ModelOption {
   defaultEffort?: string
 }
 
+/**
+ * full: every effect; reduced: fades only; off: no transitions. Progress indicators
+ * (spinners, the stop ring, the streaming cursor) run at every level.
+ */
+export type MotionLevel = 'full' | 'reduced' | 'off'
+
 export interface AppSettings {
   hotkey: string
   translateHotkey: string
+  /** Opens the window switcher; '' turns the hotkey off (the /w command still works). */
+  switchHotkey: string
   selectionActionMode: 'tooltip' | 'menu' | 'direct-translate'
   theme: ThemeSkin
   uiZoom: number
   scaleWindowWithZoom: boolean
+  motionLevel: MotionLevel
+  /** Per-theme background effects (ThemeAmbience.vue); they run only at full motion. */
+  ambientEffects: boolean
+  /** Windows 11 acrylic behind the window background (App.vue asks the host via set_glass). */
+  glassBackdrop: boolean
   alwaysOnTop: boolean
   hideOnBlur: boolean
   hideAfterCopy: boolean
@@ -440,28 +453,65 @@ export interface StreamEventPayload {
 }
 
 export interface HostActionPayload {
-  type: 'translateSelection' | 'selectionAction' | 'runSelectionAction' | 'continueSelectionResult'
+  type:
+    | 'translateSelection'
+    | 'selectionAction'
+    | 'runSelectionAction'
+    | 'continueSelectionResult'
+    | 'openWindowSwitcher'
   text?: string
   actionId?: string
   /** continueSelectionResult: the tooltip result and the action that produced it */
   result?: string
   actionName?: string
   hasPrevWindow?: boolean
+  /** openWindowSwitcher: the window was just shown, so list the windows afresh
+   *  (otherwise the hotkey was pressed again while the switcher is in front) */
+  refresh?: boolean
+}
+
+/** A window the switcher can go to. The title is shown only, never stored or logged. */
+export interface WindowInfo {
+  hwnd: number
+  title: string
+  /** executable name, e.g. "Code.exe" */
+  exe: string
+  minimized: boolean
+  /** on a different monitor than Quick Chat (only with two or more monitors) */
+  otherMonitor: boolean
+  /** belongs to an elevated program: Windows blocks pasting into it and moving it */
+  elevated: boolean
+  /** the window the user came from (listed first, as Alt+Tab does) */
+  current: boolean
+  /** times this program was picked in the switcher, and when last (epoch seconds) */
+  uses: number
+  lastUsed: number
+  /** PNG data URL when already cached; get_window_icons fills in the rest */
+  icon: string
+}
+
+export type HotkeyStatuses = {
+  hotkeyActive: boolean
+  hotkeyError: string | null
+  translateHotkeyActive: boolean
+  translateHotkeyError: string | null
+  switchHotkeyActive: boolean
+  switchHotkeyError: string | null
 }
 
 export interface PyWebViewApi {
-  get_initial_state: () => Promise<{
-    settings: AppSettings
-    models: ModelOption[]
-    quota: QuotaGroup[]
-    engineIcons?: Record<string, string>
-    externalPlugins: ExternalPluginMeta[]
-    pluginsDir: string
-    hotkeyActive: boolean
-    hotkeyError: string | null
-    translateHotkeyActive: boolean
-    translateHotkeyError: string | null
-  }>
+  get_initial_state: () => Promise<
+    {
+      settings: AppSettings
+      models: ModelOption[]
+      quota: QuotaGroup[]
+      engineIcons?: Record<string, string>
+      externalPlugins: ExternalPluginMeta[]
+      pluginsDir: string
+      /** Windows offers the acrylic backdrop (Windows 11 22H2 and later) */
+      glassSupported?: boolean
+    } & HotkeyStatuses
+  >
   send_message: (
     presetId: string,
     messageId: string,
@@ -476,17 +526,17 @@ export interface PyWebViewApi {
   get_conversation: (conv: string) => Promise<HistoryTurn[]>
   delete_history: (conv: string) => Promise<{ ok: boolean; removed?: number; error?: string }>
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
-  save_settings: (settings: AppSettings) => Promise<{
-    ok: boolean
-    geminiApiKeySet: boolean
-    anthropicApiKeySet: boolean
-    hotkeyActive: boolean
-    hotkeyError: string | null
-    translateHotkeyActive: boolean
-    translateHotkeyError: string | null
-    launchAtLogin: boolean
-  }>
+  save_settings: (settings: AppSettings) => Promise<
+    {
+      ok: boolean
+      geminiApiKeySet: boolean
+      anthropicApiKeySet: boolean
+      launchAtLogin: boolean
+    } & HotkeyStatuses
+  >
   preview_theme: (skinId: string) => Promise<void>
+  /** Acrylic backdrop on or off; active stays false where Windows cannot show it. */
+  set_glass: (on: boolean) => Promise<{ active: boolean }>
   preview_zoom: (zoom: number, scaleWindow?: boolean) => Promise<void>
   set_zoom: (
     zoom: number,
@@ -504,6 +554,17 @@ export interface PyWebViewApi {
   copy_text: (text: string) => Promise<void>
   open_url: (url: string) => Promise<{ ok: boolean; error?: string }>
   paste_to_previous: (text: string) => Promise<{ ok: boolean; error?: string }>
+  /** Switchable windows, the one the user came from first. Only listed ones can be targeted. */
+  list_windows: () => Promise<{ ok: boolean; windows: WindowInfo[]; error?: string }>
+  /** Icons the list is missing, by hwnd (as a string key). */
+  get_window_icons: (hwnds: number[]) => Promise<Record<string, string>>
+  /** mode 'move-here' first brings the window onto Quick Chat's monitor. Hides Quick Chat on success. */
+  switch_window: (
+    hwnd: number,
+    mode?: '' | 'move-here'
+  ) => Promise<{ ok: boolean; error?: string; gone?: boolean }>
+  /** gone: the window was closed since the listing */
+  paste_to_window: (hwnd: number, text: string) => Promise<{ ok: boolean; error?: string; gone?: boolean }>
   reload_plugins: () => Promise<ExternalPluginMeta[]>
   run_external_plugin: (
     pluginId: string,
@@ -532,5 +593,7 @@ declare global {
     __quickChatEvent?: (payload: StreamEventPayload) => void
     __quickChatAction?: (payload: HostActionPayload) => void
     __quickChatFocus?: () => void
+    /** Called by the host right before it hides the window; 1 = the page changed what it shows. */
+    __quickChatWillHide?: () => number
   }
 }

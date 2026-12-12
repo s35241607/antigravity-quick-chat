@@ -5,6 +5,8 @@ import { Keyboard, X } from 'lucide-vue-next'
 const props = defineProps<{
   hotkey: string
   translateHotkey: string
+  /** '' when the switch hotkey is turned off (the /w command still works) */
+  switchHotkey: string
   presetCount: number
 }>()
 
@@ -24,10 +26,24 @@ const split = (combo: string) =>
 const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
   {
     title: '全域熱鍵',
-    note: '在任何程式中都有效，可在設定 → 一般修改',
+    note: '在任何程式中都有效，可在設定 → 熱鍵與效能修改',
     rows: [
       { keys: [split(props.hotkey || 'Alt+Space')], label: '喚出 / 隱藏 Quick Chat' },
       { keys: [split(props.translateHotkey || 'Alt+E')], label: '翻譯目前反白的文字' },
+      ...(props.switchHotkey
+        ? [{ keys: [split(props.switchHotkey)], label: '打字切換視窗（再按一次往下選）' }]
+        : []),
+    ],
+  },
+  {
+    title: '切換視窗',
+    note: props.switchHotkey ? `按 ${props.switchHotkey}，或在輸入框打 /w` : '在輸入框打 /w',
+    rows: [
+      { keys: [['Enter']], label: '切換到選取的視窗' },
+      { keys: [['Ctrl', 'Enter']], label: '切過去並貼上最新回覆' },
+      { keys: [['Shift', 'Enter']], label: '把視窗拉到這個螢幕' },
+      { keys: [['Alt', '1–9']], label: '直接切到第 N 個視窗' },
+      { keys: [['Esc']], label: '回到聊天，輸入框內容會還原' },
     ],
   },
   {
@@ -75,7 +91,13 @@ const groups = computed<{ title: string; note?: string; rows: Row[] }[]>(() => [
 
 <template>
   <div class="shortcuts-backdrop" @click="emit('close')">
-    <div class="shortcuts-card" role="dialog" aria-modal="true" aria-label="快捷鍵說明" @click.stop>
+    <div
+      class="shortcuts-card qc-modal-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="快捷鍵說明"
+      @click.stop
+    >
       <header class="sc-head">
         <Keyboard :size="15" />
         <span class="sc-title">快捷鍵</span>

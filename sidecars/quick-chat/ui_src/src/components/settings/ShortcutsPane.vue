@@ -108,19 +108,21 @@ watch(menuCloseTick, () => (showTemplateMenu.value = false))
           <span>常用範本</span>
           <ChevronDown :size="12" />
         </button>
-        <div v-if="showTemplateMenu" class="tpl-dropdown">
-          <div class="tpl-head">點選即可加入並自訂公司網域</div>
-          <button
-            v-for="tpl in COMPANY_SHORTCUT_TEMPLATES"
-            :key="tpl.keyword"
-            type="button"
-            class="tpl-item"
-            @click="addWebShortcut(tpl)"
-          >
-            <span class="kw-badge">/{{ tpl.keyword }}</span>
-            <span class="tpl-name">{{ tpl.name }}</span>
-          </button>
-        </div>
+        <Transition name="qc-pop">
+          <div v-if="showTemplateMenu" class="tpl-dropdown">
+            <div class="tpl-head">點選即可加入並自訂公司網域</div>
+            <button
+              v-for="tpl in COMPANY_SHORTCUT_TEMPLATES"
+              :key="tpl.keyword"
+              type="button"
+              class="tpl-item"
+              @click="addWebShortcut(tpl)"
+            >
+              <span class="kw-badge">/{{ tpl.keyword }}</span>
+              <span class="tpl-name">{{ tpl.name }}</span>
+            </button>
+          </div>
+        </Transition>
       </div>
     </div>
 

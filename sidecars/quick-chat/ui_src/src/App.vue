@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
+  AppWindow,
   ArrowDown,
   ArrowUp,
   Copy,
@@ -34,6 +35,8 @@ import ShortcutsHelp from './components/ShortcutsHelp.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
+import ThemeAmbience from './components/ThemeAmbience.vue'
+import WindowSwitcherList from './components/WindowSwitcherList.vue'
 import { DEFAULT_MODELS, DEFAULT_SETTINGS } from './defaults'
 import {
   ATTACHMENT_ACCEPT,
@@ -46,8 +49,16 @@ import { callApi, hasBridge, onBridgeError } from './utils/bridge'
 import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
 import ModelSelect from './components/ModelSelect.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
+import { useWindowSwitcher } from './composables/useWindowSwitcher'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
 import { buildCalcResult } from './utils/localTools'
+import {
+  REVEAL_INTERVAL_MS,
+  ambienceEnabled,
+  resolveMotion,
+  revealStep,
+  takeChars,
+} from './utils/motion'
 import { parseTranslation } from './utils/translationParser'
 import { stopSpeaking, toggleSpeak } from './utils/tts'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
@@ -61,6 +72,7 @@ import {
   type InstantSuggestion,
   type LocalToolResult,
   type ModelOption,
+  type MotionLevel,
   type Preset,
   type SelectionAction,
   type StreamEventPayload,
@@ -113,6 +125,7 @@ const pendingSelection = ref('')
 const hasPrevWindow = ref(true)
 const hotkeyError = ref<string | null>(null)
 const translateHotkeyError = ref<string | null>(null)
+const switchHotkeyError = ref<string | null>(null)
 const needsLogin = ref(false)
 const toastText = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
@@ -166,10 +179,220 @@ const {
   revertZoomPreview,
 } = useZoom(settings, showToast)
 
+// Theme, motion level, ambient effects and glass (further down) shown while Settings is
+// open but not saved (null = the saved one).
+const themePreview = ref<ThemeSkin | null>(null)
+const motionPreview = ref<MotionLevel | null>(null)
+const ambiencePreview = ref<boolean | null>(null)
+
 function handlePreviewTheme(skinId: ThemeSkin) {
-  document.documentElement.setAttribute('data-theme', skinId)
+  themePreview.value = skinId
+  const generation = themeGeneration
+  void withThemeReveal(() => {
+    // Runs a frame later: a cancel or save in between has the last word.
+    if (generation === themeGeneration) document.documentElement.setAttribute('data-theme', skinId)
+  })
   void callApi('preview_theme', skinId)
 }
+
+// Position of the last press: where a theme change spreads from.
+let lastPointer: { x: number; y: number } | null = null
+// Bumped by applyTheme(), so a preview still waiting for its frame cannot undo it.
+let themeGeneration = 0
+
+interface ViewTransitionLike {
+  ready: Promise<void>
+  updateCallbackDone: Promise<void>
+  finished: Promise<void>
+  skipTransition: () => void
+}
+type ViewTransitionStart = (update: () => Promise<void>) => ViewTransitionLike
+let themeTransition: ViewTransitionLike | null = null
+
+/**
+ * Run `update` (a theme change) as a circle spreading from the last press, with the
+ * View Transitions API; full motion only. The update runs once the old look has been
+ * captured (next frame): the promise resolves after it. Percent coordinates keep the
+ * centre right under the CSS zoom on <html>.
+ */
+function withThemeReveal(update: () => void): Promise<void> {
+  const start = (document as unknown as { startViewTransition?: ViewTransitionStart })
+    .startViewTransition
+  // Under glass both snapshots are see-through: stacked inside the circle they would
+  // look denser than either theme, then jump when the old one goes; and leaving the
+  // contrast theme turns glass on halfway through. With glass enabled, switch at once.
+  if (!start || effectiveMotion.value !== 'full' || windowHidden || glassEnabled.value) {
+    update()
+    return Promise.resolve()
+  }
+  const vw = window.innerWidth || 1
+  const vh = window.innerHeight || 1
+  const x = (((lastPointer?.x ?? vw / 2) / vw) * 100).toFixed(2)
+  const y = (((lastPointer?.y ?? 0) / vh) * 100).toFixed(2)
+  const transition = start.call(document, async () => {
+    update()
+    await nextTick()
+  })
+  themeTransition = transition
+  transition.finished
+    .catch(() => {})
+    .then(() => {
+      if (themeTransition === transition) themeTransition = null
+    })
+  transition.ready
+    .then(() => {
+      document.documentElement.animate(
+        // 142% of the reference radius reaches the farthest corner from any centre.
+        { clipPath: [`circle(0% at ${x}% ${y}%)`, `circle(142% at ${x}% ${y}%)`] },
+        {
+          duration: 460,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        }
+      )
+    })
+    .catch(() => {})
+  return transition.updateCallbackDone.catch(() => {})
+}
+
+function handlePreviewMotion(level: MotionLevel) {
+  motionPreview.value = level
+}
+
+// Effective motion level (DESIGN.md "Motion"): the setting, lowered by the system
+// "reduce motion" preference and by the contrast theme. Styles read <html data-motion>.
+const reducedMotionQuery =
+  typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null
+const systemReducedMotion = ref(Boolean(reducedMotionQuery?.matches))
+function handleReducedMotionChange(e: MediaQueryListEvent) {
+  systemReducedMotion.value = e.matches
+}
+const effectiveMotion = computed<MotionLevel>(() =>
+  resolveMotion(
+    motionPreview.value ?? settings.value.motionLevel,
+    themePreview.value ?? settings.value.theme,
+    systemReducedMotion.value
+  )
+)
+watch(
+  effectiveMotion,
+  (level) => {
+    document.documentElement.dataset.motion = level
+  },
+  { immediate: true }
+)
+
+// Optional per-theme background (ThemeAmbience.vue): off by default, full motion only,
+// and still whenever Quick Chat is not the foreground window.
+const ambienceOn = computed(() =>
+  ambienceEnabled(ambiencePreview.value ?? settings.value.ambientEffects, effectiveMotion.value)
+)
+const ambienceSkin = computed(() => themePreview.value ?? settings.value.theme)
+const windowFocused = ref(typeof document.hasFocus === 'function' ? document.hasFocus() : true)
+function handleWindowFocus() {
+  windowFocused.value = true
+}
+function handleWindowBlur() {
+  windowFocused.value = false
+}
+
+function handlePreviewAmbience(on: boolean) {
+  ambiencePreview.value = on
+}
+
+// Windows 11 acrylic (DESIGN.md "Glass"): the host shows it behind the page, and the
+// page turns see-through (html[data-glass]) only once the host reports it on. Off:
+// opaque first, then the host call. Never a see-through page over an opaque window.
+const glassSupported = ref(false)
+const glassPreview = ref<boolean | null>(null)
+const glassActive = ref(false)
+/** The setting (or its preview) is on and Windows can show it; the theme may still veto. */
+const glassEnabled = computed(
+  () => glassSupported.value && (glassPreview.value ?? settings.value.glassBackdrop) === true
+)
+const glassWanted = computed(() => glassEnabled.value && ambienceSkin.value !== 'contrast')
+let glassRequest = 0
+watch(glassWanted, async (on) => {
+  const request = ++glassRequest
+  if (!on) glassActive.value = false
+  const res = await callApi('set_glass', on)
+  if (request === glassRequest) glassActive.value = on && res?.active === true
+})
+watch(
+  glassActive,
+  (on) => {
+    document.documentElement.toggleAttribute('data-glass', on)
+  },
+  { immediate: true }
+)
+
+function handlePreviewGlass(on: boolean) {
+  glassPreview.value = on
+}
+
+// The host calls this right before it hides the window (app.py _park_page_for_hide).
+// WebView2 keeps the page "visible" while hidden, so land buffered text, pause every
+// animation, and park the shell transparent so the next show fades in instead of
+// flashing the previous frame. Returns 1 when the page changed what it shows.
+function handleWillHide(): number {
+  windowHidden = true
+  themeTransition?.skipTransition() // a hidden page renders no frames to finish it
+  flushDeltas()
+  // Shown again, Quick Chat opens on the chat with the draft back, not on the switcher.
+  const leftSwitcher = windowSwitcher.active.value
+  windowSwitcher.exit()
+  const root = document.documentElement
+  root.dataset.paused = ''
+  if (effectiveMotion.value === 'off') return leftSwitcher ? 1 : 0
+  root.dataset.enter = 'pre'
+  return 1
+}
+
+let enterTimer = 0
+/** Undo handleWillHide: resume animations, and play the summon fade if the shell was parked. */
+function revealShell() {
+  windowHidden = false
+  const root = document.documentElement
+  if (root.dataset.paused !== undefined) delete root.dataset.paused
+  if (root.dataset.enter !== 'pre') return
+  root.dataset.enter = 'run'
+  window.clearTimeout(enterTimer)
+  enterTimer = window.setTimeout(() => {
+    if (root.dataset.enter === 'run') delete root.dataset.enter
+  }, 400)
+}
+
+// Any press means the window is in use: never leave it parked (see handleWillHide).
+function handlePointerDownCapture(e: PointerEvent) {
+  lastPointer = { x: e.clientX, y: e.clientY }
+  revealShell()
+}
+
+function handleKeyDownCapture() {
+  lastPointer = null // a keyboard-chosen theme spreads from the top centre
+  revealShell()
+}
+
+// Composer border: flowing while the active preset generates, one soft flash when it ends.
+const justDone = ref(false)
+let justDoneTimer = 0
+watch(
+  () => [activePreset.value?.id, isStreaming.value] as const,
+  ([pid, streaming], [prevPid, wasStreaming]) => {
+    if (streaming) {
+      justDone.value = false
+      return
+    }
+    if (pid !== prevPid || !wasStreaming || effectiveMotion.value !== 'full') return
+    const last = currentMessages.value[currentMessages.value.length - 1]
+    if (!last || last.error) return
+    justDone.value = true
+    window.clearTimeout(justDoneTimer)
+    justDoneTimer = window.setTimeout(() => (justDone.value = false), 700)
+  }
+)
 
 watch(showSettings, (open) => {
   if (open) {
@@ -181,7 +404,11 @@ watch(showSettings, (open) => {
 
 function handleCloseSettings() {
   showSettings.value = false
-  // Revert previewed theme and zoom back to saved values if user cancelled
+  // Revert previewed theme, motion, ambience, glass and zoom back to saved values if user cancelled
+  themePreview.value = null
+  motionPreview.value = null
+  ambiencePreview.value = null
+  glassPreview.value = null
   applyTheme()
   void callApi('preview_theme', settings.value.theme)
   revertZoomPreview()
@@ -204,6 +431,8 @@ const {
   slashActiveIdx,
   slashPaletteRef,
   slashPaletteItems,
+  windowSwitcherCommand,
+  windowSwitcherQuery,
   instantSuggestions,
   handleSlashMouseMove,
   executeSlashPaletteItem,
@@ -223,6 +452,26 @@ const {
   resizeTextarea,
   focusInput,
 })
+
+const windowSwitcher = useWindowSwitcher({
+  query: windowSwitcherQuery,
+  command: windowSwitcherCommand,
+  inputText,
+  resizeTextarea,
+  focusInput,
+  showToast,
+  latestReplyText: () => getLatestAssistantReply()?.primaryText ?? '',
+})
+// Template refs unwrap only at the top level of the setup scope.
+const switcherActive = windowSwitcher.active
+const switcherEntries = windowSwitcher.entries
+const switcherIdx = windowSwitcher.activeIdx
+const switcherLoading = windowSwitcher.loading
+
+// Ctrl+Enter in the switcher pastes the latest reply: dim its hint when there is none.
+const hasReplyToPaste = computed(() =>
+  currentMessages.value.some((m) => m.role === 'assistant' && !m.streaming && !m.error && Boolean(m.content))
+)
 
 const canSend = computed(() =>
   Boolean(inputText.value.trim() || pendingImages.value.length > 0)
@@ -249,9 +498,11 @@ function cycleModelEffort() {
 }
 
 async function selectSkin(skinId: ThemeSkin) {
-  settings.value.theme = skinId
-  showSkinMenu.value = false
-  applyTheme()
+  await withThemeReveal(() => {
+    settings.value.theme = skinId
+    showSkinMenu.value = false
+    applyTheme()
+  })
   await callApi('save_settings', settings.value)
   const meta = THEME_SKINS.find((s) => s.id === skinId)
   if (meta) showToast(`已切換「${meta.name}」`)
@@ -266,6 +517,7 @@ function showToast(msg: string) {
 }
 
 function applyTheme() {
+  themeGeneration++
   document.documentElement.setAttribute('data-theme', settings.value.theme || 'midnight')
 }
 
@@ -337,8 +589,90 @@ function selectPreset(id: string) {
 }
 
 
+// Sliding highlights (full motion; CSS hides them otherwise): one box glides between
+// preset tabs, another between rows of the / palette. offsetLeft / offsetTop are in
+// the same zoomed layout space as the box, so they stay right at any UI zoom.
+const presetStripRef = ref<HTMLElement | null>(null)
+const tabIndicator = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
+let tabObserver: ResizeObserver | null = null
+
+function updateTabIndicator() {
+  const tab = presetStripRef.value?.querySelector<HTMLElement>('.preset-tab.active')
+  if (!tab) {
+    tabIndicator.ready = false
+    return
+  }
+  tabIndicator.x = tab.offsetLeft
+  tabIndicator.y = tab.offsetTop
+  tabIndicator.w = tab.offsetWidth
+  tabIndicator.h = tab.offsetHeight
+  tabIndicator.ready = true
+}
+
+// A tab changes size when its busy dot appears or the zoom changes, and that moves the
+// tabs after it, so every tab is observed.
+function observePresetTabs() {
+  const strip = presetStripRef.value
+  if (!strip || typeof ResizeObserver === 'undefined') return
+  tabObserver ??= new ResizeObserver(() => updateTabIndicator())
+  tabObserver.disconnect()
+  strip.querySelectorAll('.preset-tab').forEach((el) => tabObserver?.observe(el))
+}
+
+watch(
+  () => [
+    settings.value.activePresetId,
+    settings.value.presets.map((p) => `${p.id}\u0000${p.name}\u0000${p.icon}`).join('\u0001'),
+  ],
+  () => {
+    observePresetTabs()
+    updateTabIndicator()
+  },
+  { flush: 'post' }
+)
+
+const slashHighlight = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
+
+function updateSlashHighlight() {
+  const row = slashPaletteRef.value?.querySelector<HTMLElement>('.slash-row.active')
+  if (!row) {
+    slashHighlight.ready = false
+    return
+  }
+  slashHighlight.x = row.offsetLeft
+  slashHighlight.y = row.offsetTop
+  slashHighlight.w = row.offsetWidth
+  slashHighlight.h = row.offsetHeight
+  slashHighlight.ready = true
+}
+
+watch(
+  () => [slashActiveIdx.value, slashPaletteItems.value.map((i) => i.id).join('\u0001')],
+  () => {
+    if (!slashPaletteItems.value.length) slashHighlight.ready = false
+    else updateSlashHighlight()
+  },
+  { flush: 'post' }
+)
+
+// The keycaps of a bottom-bar hint light up when their shortcut is pressed.
+const flashingHint = ref('')
+let flashTimer = 0
+
+function flashHint(name: 'copy' | 'speak' | 'clear') {
+  if (effectiveMotion.value === 'off') return
+  flashingHint.value = ''
+  window.clearTimeout(flashTimer)
+  // Cleared for one frame so pressing the same shortcut again replays the flash.
+  requestAnimationFrame(() => {
+    flashingHint.value = name
+    flashTimer = window.setTimeout(() => (flashingHint.value = ''), 450)
+  })
+}
+
 async function handleClear() {
   stopSpeaking()
+  flushDeltas() // a reply still typing out finishes (and is saved) before it goes
   const pid = activePreset.value.id
   messagesByPreset[pid] = []
   streamingByPreset[pid] = false
@@ -474,6 +808,11 @@ async function handleSend(
   prefill?: string,
   options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[] }
 ) {
+  // "/w …" is the window switcher's search box, never a message (e.g. the send button).
+  if (prefill === undefined && windowSwitcher.active.value) {
+    void windowSwitcher.pick(windowSwitcher.activeIdx.value, 'switch')
+    return
+  }
   const rawInput = (prefill !== undefined ? prefill : inputText.value).trim()
   const attached = prefill !== undefined ? [...(options?.images ?? [])] : [...pendingImages.value]
 
@@ -606,6 +945,7 @@ async function handleStop() {
 }
 
 function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lang: string } | null {
+  flushDeltas() // copy / speak / paste act on the whole reply, even while it types out
   const list = currentMessages.value
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i]
@@ -641,20 +981,108 @@ function speakLatestReply() {
   toggleSpeak(`${latest.msg.id}:shortcut`, latest.primaryText, latest.lang, false)
 }
 
-// Streamed deltas are coalesced (~30 fps) so a long reply re-parses its markdown once
-// per frame instead of once per token.
+// Streamed deltas queue per message and are shown at most ~30 times a second, so a long
+// reply re-parses its markdown once per frame instead of once per token. With full
+// motion a frame-paced pump shows a share of each backlog per step (revealStep): a reply
+// that arrives in large chunks types out instead of jumping, and a finished turn waits
+// until its text has caught up. Otherwise (reduced / off, window hidden) deltas are
+// simply coalesced.
 const pendingDeltas = new Map<ChatMessage, string>()
+const pendingFinish = new Map<ChatMessage, () => void>()
 let deltaTimer = 0
+let revealFrame = 0
+let lastRevealAt = 0
+// Set by the host's will-hide hook; cleared when the window is shown again.
+let windowHidden = false
 
+function smoothReveal(): boolean {
+  return effectiveMotion.value === 'full' && !windowHidden
+}
+
+/** Show every buffered delta now and end the turns that were waiting on them. */
 function flushDeltas() {
   if (deltaTimer) {
     clearTimeout(deltaTimer)
     deltaTimer = 0
   }
-  if (!pendingDeltas.size) return
-  for (const [msg, text] of pendingDeltas) msg.content += text
-  pendingDeltas.clear()
+  if (revealFrame) {
+    cancelAnimationFrame(revealFrame)
+    revealFrame = 0
+  }
+  if (pendingDeltas.size) {
+    for (const [msg, text] of pendingDeltas) msg.content += text
+    pendingDeltas.clear()
+    scrollToBottom()
+  }
+  if (pendingFinish.size) {
+    const finishers = [...pendingFinish.values()]
+    pendingFinish.clear()
+    for (const finish of finishers) finish()
+  }
+}
+
+function scheduleReveal() {
+  if (revealFrame || !pendingDeltas.size) return
+  revealFrame = requestAnimationFrame(revealTick)
+  // A hidden or occluded WebView may stop running frames: then land everything.
+  if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 300)
+}
+
+function revealTick(now: number) {
+  revealFrame = 0
+  if (deltaTimer) {
+    clearTimeout(deltaTimer)
+    deltaTimer = 0
+  }
+  if (!smoothReveal()) {
+    flushDeltas()
+    return
+  }
+  if (now - lastRevealAt >= REVEAL_INTERVAL_MS) {
+    lastRevealAt = now
+    for (const [msg, backlog] of pendingDeltas) {
+      const shown = takeChars(backlog, revealStep(backlog.length))
+      msg.content += shown
+      if (shown.length < backlog.length) {
+        pendingDeltas.set(msg, backlog.slice(shown.length))
+        continue
+      }
+      pendingDeltas.delete(msg)
+      const finish = pendingFinish.get(msg)
+      if (finish) {
+        pendingFinish.delete(msg)
+        finish()
+      }
+    }
+    scrollToBottom()
+  }
+  scheduleReveal()
+}
+
+function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayload) {
+  if (payload.text && !target.content) {
+    target.content = payload.text
+  }
+  target.streaming = false
+  target.durationSeconds = payload.durationSeconds
+  target.totalTokens = payload.totalTokens
+  streamingByPreset[pid] = false
+  warmStateByPreset[pid] = 'warm'
   scrollToBottom()
+  saveTurnToHistory(pid, target)
+
+  if (quotaAgeMs() > 120000) {
+    handleRefreshQuota()
+  }
+
+  // Auto-speak word translations only (single words / phrases, never long paragraphs)
+  if (pid === 'translate' && settings.value.autoSpeakWord && pid === activePreset.value.id) {
+    const parsed = parseTranslation(target.content)
+    if (parsed.structured && !parsed.main && parsed.items.length > 0) {
+      const first = parsed.items[0]
+      toggleSpeak(`${target.id}:item-0:norm`, first.text, first.lang, false)
+    }
+  }
 }
 
 function handleStreamEvent(payload: StreamEventPayload) {
@@ -681,36 +1109,25 @@ function handleStreamEvent(payload: StreamEventPayload) {
 
   if (payload.type === 'delta' && target) {
     pendingDeltas.set(target, (pendingDeltas.get(target) ?? '') + (payload.text || ''))
-    if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 32)
+    if (smoothReveal()) scheduleReveal()
+    else if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 32)
     return
   }
-  // Terminal events must see the full text, so drain buffered deltas first.
-  flushDeltas()
   if (payload.type === 'done' && target) {
-    if (payload.text && !target.content) {
-      target.content = payload.text
+    // The turn must see its full text: it ends once the typed-out text has caught up.
+    const finish = () => finishTurn(pid, target, payload)
+    if (pendingDeltas.has(target) && smoothReveal()) {
+      pendingFinish.set(target, finish)
+      scheduleReveal()
+    } else {
+      flushDeltas()
+      finish()
     }
-    target.streaming = false
-    target.durationSeconds = payload.durationSeconds
-    target.totalTokens = payload.totalTokens
-    streamingByPreset[pid] = false
-    warmStateByPreset[pid] = 'warm'
-    scrollToBottom()
-    saveTurnToHistory(pid, target)
-
-    if (quotaAgeMs() > 120000) {
-      handleRefreshQuota()
-    }
-
-    // Auto-speak word translations only (single words / phrases, never long paragraphs)
-    if (pid === 'translate' && settings.value.autoSpeakWord && pid === activePreset.value.id) {
-      const parsed = parseTranslation(target.content)
-      if (parsed.structured && !parsed.main && parsed.items.length > 0) {
-        const first = parsed.items[0]
-        toggleSpeak(`${target.id}:item-0:norm`, first.text, first.lang, false)
-      }
-    }
-  } else if (payload.type === 'error' && target) {
+    return
+  }
+  // An error replaces the text; land buffered deltas first all the same.
+  flushDeltas()
+  if (payload.type === 'error' && target) {
     target.streaming = false
     target.error = true
     const errText = payload.error || '發生未知錯誤'
@@ -774,6 +1191,10 @@ function runSelectionAction(action: SelectionAction) {
 function handleHostAction(payload: HostActionPayload) {
   if (payload.hasPrevWindow !== undefined) {
     hasPrevWindow.value = Boolean(payload.hasPrevWindow)
+  }
+  if (payload.type === 'openWindowSwitcher') {
+    windowSwitcher.openFromHotkey(Boolean(payload.refresh))
+    return
   }
   if (payload.type === 'runSelectionAction') {
     const text = (payload.text || '').trim()
@@ -846,11 +1267,16 @@ async function handleSaveSettings(nextSettings: AppSettings) {
     }
     hotkeyError.value = res.hotkeyError
     translateHotkeyError.value = res.translateHotkeyError
+    switchHotkeyError.value = res.switchHotkeyError
     nextSettings.launchAtLogin = res.launchAtLogin
     // Typed keys are now stored (encrypted) by the host; the UI keeps only the flags.
     nextSettings.geminiApiKeySet = res.geminiApiKeySet
     nextSettings.anthropicApiKeySet = res.anthropicApiKeySet
-    showToast(res.hotkeyError || res.translateHotkeyError ? '設定已儲存，部分熱鍵被佔用' : '設定已儲存')
+    showToast(
+      res.hotkeyError || res.translateHotkeyError || res.switchHotkeyError
+        ? '設定已儲存，部分熱鍵被佔用'
+        : '設定已儲存'
+    )
   }
   nextSettings.geminiApiKey = ''
   nextSettings.anthropicApiKey = ''
@@ -858,6 +1284,10 @@ async function handleSaveSettings(nextSettings: AppSettings) {
   delete nextSettings.anthropicApiKeyClear
   settings.value = nextSettings
   showSettings.value = false
+  themePreview.value = null
+  motionPreview.value = null
+  ambiencePreview.value = null
+  glassPreview.value = null
   zoomPreviewDirty.value = false
   applyTheme()
   applyZoom()
@@ -960,6 +1390,7 @@ async function handleOpenLogin() {
 }
 
 function handleComposerKeydown(e: KeyboardEvent) {
+  if (windowSwitcher.handleKeydown(e)) return
   if (slashPaletteItems.value.length > 0) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -1050,6 +1481,10 @@ function handleGlobalKeydown(e: KeyboardEvent) {
       }
     } else if (showSettings.value) {
       handleCloseSettings()
+    } else if (windowSwitcher.active.value) {
+      // Above the selection bar on screen, so it goes first.
+      windowSwitcher.exit()
+      focusInput()
     } else if (pendingSelection.value) {
       pendingSelection.value = ''
       focusInput()
@@ -1084,6 +1519,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   // Ctrl + Shift + C -> Copy latest reply/translation
   if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault()
+    flashHint('copy')
     copyLatestReply()
     return
   }
@@ -1098,6 +1534,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   // Ctrl + Shift + R -> Speak latest reply/translation
   if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
     e.preventDefault()
+    flashHint('speak')
     speakLatestReply()
     return
   }
@@ -1161,6 +1598,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     }
     if (e.key.toLowerCase() === 'l') {
       e.preventDefault()
+      flashHint('clear')
       handleClear()
     }
   }
@@ -1190,6 +1628,9 @@ async function initBridge() {
       state.settings.uiZoom = clampZoom(state.settings.uiZoom ?? 100)
       state.settings.scaleWindowWithZoom = state.settings.scaleWindowWithZoom ?? true
       state.settings.selectionActionMode = state.settings.selectionActionMode || 'tooltip'
+      state.settings.motionLevel = state.settings.motionLevel || 'full'
+      state.settings.ambientEffects = state.settings.ambientEffects === true
+      state.settings.glassBackdrop = state.settings.glassBackdrop === true
       if (!Array.isArray(state.settings.webShortcuts)) {
         state.settings.webShortcuts = JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS))
       }
@@ -1221,6 +1662,8 @@ async function initBridge() {
     }
     hotkeyError.value = state.hotkeyError
     translateHotkeyError.value = state.translateHotkeyError
+    switchHotkeyError.value = state.switchHotkeyError ?? null
+    glassSupported.value = state.glassSupported === true
     applyTheme()
     applyZoom()
     resizeTextarea()
@@ -1236,25 +1679,51 @@ onMounted(() => {
   onBridgeError(showToast)
   window.__quickChatEvent = handleStreamEvent
   window.__quickChatAction = handleHostAction
-  window.__quickChatFocus = () => focusInput()
+  window.__quickChatFocus = () => {
+    revealShell()
+    focusInput()
+  }
+  window.__quickChatWillHide = handleWillHide
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('wheel', handleGlobalWheel, { passive: false })
   window.addEventListener('click', handleWindowClick)
   window.addEventListener('pywebviewready', initBridge)
+  // Never left parked: any sign that the window is in use undoes the will-hide state.
+  window.addEventListener('focus', revealShell)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('blur', handleWindowBlur)
+  window.addEventListener('pointerdown', handlePointerDownCapture, true)
+  window.addEventListener('keydown', handleKeyDownCapture, true)
+  reducedMotionQuery?.addEventListener('change', handleReducedMotionChange)
   if (window.pywebview?.api) {
     initBridge()
   }
   applyZoom()
   resizeTextarea()
   focusInput()
+  nextTick(() => {
+    observePresetTabs()
+    updateTabIndicator()
+  })
 })
 
 onUnmounted(() => {
   clearTimeout(deltaTimer)
+  cancelAnimationFrame(revealFrame)
+  clearTimeout(enterTimer)
+  clearTimeout(justDoneTimer)
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('wheel', handleGlobalWheel)
   window.removeEventListener('click', handleWindowClick)
   window.removeEventListener('pywebviewready', initBridge)
+  window.removeEventListener('focus', revealShell)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('blur', handleWindowBlur)
+  window.removeEventListener('pointerdown', handlePointerDownCapture, true)
+  window.removeEventListener('keydown', handleKeyDownCapture, true)
+  tabObserver?.disconnect()
+  clearTimeout(flashTimer)
+  reducedMotionQuery?.removeEventListener('change', handleReducedMotionChange)
 })
 </script>
 
@@ -1268,6 +1737,14 @@ onUnmounted(() => {
   >
     <!-- Skin Ambient Glow -->
     <div class="ambient-glow" />
+    <!-- Optional per-theme background effects (Settings → 外觀與縮放). Held still under
+         the Settings modal: its blurred backdrop would be redrawn on every frame, and
+         the Settings card plays the effect instead. -->
+    <ThemeAmbience
+      v-if="ambienceOn"
+      :skin="ambienceSkin"
+      :active="windowFocused && !showSettings"
+    />
 
     <!-- Frameless 8-Direction Window Resize Handles -->
     <template v-if="windowMode === 'normal'">
@@ -1282,7 +1759,16 @@ onUnmounted(() => {
 
     <!-- Top Header (Draggable) -->
     <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
-      <div class="preset-strip">
+      <div ref="presetStripRef" class="preset-strip">
+        <span
+          v-show="tabIndicator.ready"
+          class="tab-indicator"
+          :style="{
+            width: `${tabIndicator.w}px`,
+            height: `${tabIndicator.h}px`,
+            transform: `translate(${tabIndicator.x}px, ${tabIndicator.y}px)`,
+          }"
+        />
         <button
           v-for="(preset, index) in settings.presets"
           :key="preset.id"
@@ -1373,7 +1859,7 @@ onUnmounted(() => {
             <Palette :size="14" />
           </button>
 
-          <transition name="pop">
+          <transition name="qc-pop">
             <div v-if="showSkinMenu" class="glass-menu skin-menu">
               <div class="menu-group-label">
                 <Moon :size="11" /><span>暗色系</span><span class="skin-menu-count">{{ darkSkins.length }}</span>
@@ -1416,7 +1902,7 @@ onUnmounted(() => {
           >
             <History :size="14" />
           </button>
-          <transition name="pop">
+          <transition name="qc-pop">
             <HistoryPanel
               v-if="showHistory"
               ref="historyPanelRef"
@@ -1478,8 +1964,8 @@ onUnmounted(() => {
     </header>
 
     <!-- Banners -->
-    <div v-if="hotkeyError || translateHotkeyError" class="banner">
-      <span>{{ hotkeyError || translateHotkeyError }}</span>
+    <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError" class="banner">
+      <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError }}</span>
       <button type="button" @click="showSettings = true">更改熱鍵</button>
     </div>
 
@@ -1584,8 +2070,34 @@ onUnmounted(() => {
 
     <!-- Composer -->
     <section class="composer-area">
-      <!-- Unified Slash Command Palette (/web shortcuts, /local tools, /clear) -->
-      <div v-if="slashPaletteItems.length > 0" ref="slashPaletteRef" class="slash-palette">
+      <!-- Window switcher: what follows "/w " in the composer filters the open windows -->
+      <WindowSwitcherList
+        v-if="switcherActive"
+        :entries="switcherEntries"
+        :active-idx="switcherIdx"
+        :loading="switcherLoading"
+        :query="windowSwitcherQuery ?? ''"
+        :can-paste="hasReplyToPaste"
+        :bound="chatScrollRef"
+        @hover="windowSwitcher.hover"
+        @pick="windowSwitcher.pick"
+      />
+
+      <!-- Unified Slash Command Palette (/web shortcuts, /local tools, /clear, /w) -->
+      <div
+        v-else-if="slashPaletteItems.length > 0"
+        ref="slashPaletteRef"
+        class="slash-palette qc-pop-in-up"
+      >
+        <span
+          v-show="slashHighlight.ready"
+          class="slash-highlight"
+          :style="{
+            width: `${slashHighlight.w}px`,
+            height: `${slashHighlight.h}px`,
+            transform: `translate(${slashHighlight.x}px, ${slashHighlight.y}px)`,
+          }"
+        />
         <button
           v-for="(item, idx) in slashPaletteItems"
           :key="item.id"
@@ -1600,6 +2112,7 @@ onUnmounted(() => {
               <Globe v-if="item.kind === 'web'" :size="13" />
               <Puzzle v-else-if="item.kind === 'plugin'" :size="13" />
               <Wrench v-else-if="item.kind === 'tool'" :size="13" />
+              <AppWindow v-else-if="item.id === 'builtin-w'" :size="13" />
               <Eraser v-else :size="13" />
             </span>
             <code class="slash-cmd">/{{ item.cmd }}</code>
@@ -1688,7 +2201,10 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="composer-box" :class="{ multiline: isMultiline }">
+      <div
+        class="composer-box"
+        :class="{ multiline: isMultiline, generating: isStreaming, 'just-done': justDone }"
+      >
         <input
           ref="fileInputRef"
           type="file"
@@ -1757,21 +2273,33 @@ onUnmounted(() => {
       </div>
 
       <div class="bar-right">
-        <span class="action-hint hint-copy" title="複製最新回覆 (Ctrl + Shift + C)">
+        <span
+          class="action-hint hint-copy"
+          :class="{ flash: flashingHint === 'copy' }"
+          title="複製最新回覆 (Ctrl + Shift + C)"
+        >
           <span>複製</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">C</span>
         </span>
         <span class="bar-sep sep-copy" />
-        <span class="action-hint hint-speak" title="朗讀最新回覆 (Ctrl + Shift + R)">
+        <span
+          class="action-hint hint-speak"
+          :class="{ flash: flashingHint === 'speak' }"
+          title="朗讀最新回覆 (Ctrl + Shift + R)"
+        >
           <span>朗讀</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">Shift</span>
           <span class="kbd">R</span>
         </span>
         <span class="bar-sep sep-speak" />
-        <span class="action-hint hint-clear" title="清空目前對話 (Ctrl + L)">
+        <span
+          class="action-hint hint-clear"
+          :class="{ flash: flashingHint === 'clear' }"
+          title="清空目前對話 (Ctrl + L)"
+        >
           <span>清空</span>
           <span class="kbd">Ctrl</span>
           <span class="kbd">L</span>
@@ -1799,6 +2327,7 @@ onUnmounted(() => {
         v-if="showShortcuts"
         :hotkey="settings.hotkey"
         :translate-hotkey="settings.translateHotkey"
+        :switch-hotkey="settings.switchHotkey ?? 'Alt+W'"
         :preset-count="settings.presets.length"
         @close="showShortcuts = false; focusInput()"
       />
@@ -1815,9 +2344,14 @@ onUnmounted(() => {
       :plugins-dir="pluginsDir"
       :hotkey-error="hotkeyError"
       :translate-hotkey-error="translateHotkeyError"
+      :switch-hotkey-error="switchHotkeyError"
+      :glass-supported="glassSupported"
       @close="handleCloseSettings"
       @save="handleSaveSettings"
       @preview-theme="handlePreviewTheme"
+      @preview-motion="handlePreviewMotion"
+      @preview-ambience="handlePreviewAmbience"
+      @preview-glass="handlePreviewGlass"
       @preview-zoom="handlePreviewZoom"
       @reload-plugins="handleReloadPlugins"
       @refresh-quota="handleRefreshQuota"
@@ -1835,6 +2369,44 @@ onUnmounted(() => {
   position: relative;
   overflow: hidden;
   transition: background 0.22s ease;
+}
+
+/* Glass (DESIGN.md "Glass"): the tinted window background is #app's (main.css), so a
+   parked shell still shows it; content surfaces keep their opaque colours. */
+html[data-glass] .shell {
+  background: transparent;
+}
+
+/* Summon (DESIGN.md "Motion"): parked transparent right before the window hides
+   (data-enter='pre', see handleWillHide), the shell fades in on the next show
+   instead of flashing the previous frame. */
+html[data-enter='pre'] .shell {
+  opacity: 0;
+}
+
+html[data-motion='full'][data-enter='run'] .shell {
+  animation: shellSummon 0.17s var(--ease-out) both;
+}
+
+html[data-motion='reduced'][data-enter='run'] .shell {
+  animation: shellFadeIn var(--dur-fast) ease-out both;
+}
+
+@keyframes shellSummon {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes shellFadeIn {
+  from {
+    opacity: 0;
+  }
 }
 
 .shell.dragging::after {
@@ -1884,6 +2456,8 @@ onUnmounted(() => {
 }
 
 .preset-strip {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -1891,6 +2465,33 @@ onUnmounted(() => {
   scrollbar-width: none;
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Full motion: the active-tab background is one box gliding between tabs. */
+.tab-indicator {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 8px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--specular);
+  pointer-events: none;
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    width var(--dur-base) var(--ease-out);
+}
+
+html[data-motion='full'] .tab-indicator {
+  display: block;
+}
+
+html[data-motion='full'] .preset-tab.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .preset-strip::-webkit-scrollbar {
@@ -1964,6 +2565,8 @@ onUnmounted(() => {
 }
 
 .glass-menu {
+  /* Both title-bar pop-ups open below their button, at the right (main.css qc-pop). */
+  --pop-origin: top right;
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
@@ -2006,16 +2609,6 @@ onUnmounted(() => {
   font-size: 10px;
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.pop-enter-active,
-.pop-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
-}
-.pop-enter-from,
-.pop-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
 }
 
 .divider-v {
@@ -2110,6 +2703,13 @@ onUnmounted(() => {
 .icon-btn.pinned {
   color: var(--skin-accent);
   background: var(--skin-accent-soft);
+}
+
+/* Full motion: buttons give a little under the press. */
+html[data-motion='full'] .icon-btn:active,
+html[data-motion='full'] .attach-btn:active,
+html[data-motion='full'] .submit-btn:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .add-btn {
@@ -2403,6 +3003,31 @@ onUnmounted(() => {
   background: var(--bg-active);
 }
 
+/* Full motion: the active-row background glides (it follows the mouse through
+   handleSlashMouseMove, so hover needs no background of its own). */
+.slash-highlight {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 7px;
+  background: var(--bg-active);
+  pointer-events: none;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    height var(--dur-fast) var(--ease-out);
+}
+
+html[data-motion='full'] .slash-highlight {
+  display: block;
+}
+
+html[data-motion='full'] .slash-row:hover,
+html[data-motion='full'] .slash-row.active {
+  background: transparent;
+}
+
 .slash-left {
   display: flex;
   align-items: center;
@@ -2666,6 +3291,7 @@ onUnmounted(() => {
 }
 
 .composer-box {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2676,6 +3302,88 @@ onUnmounted(() => {
   border-radius: 12px;
   padding: 7px 8px 7px 9px;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+/* Full motion: a light runs around the border while the active preset generates
+   (::after), and the border flashes once when the reply is done (::before). Both
+   rings exist only in those states, so an idle composer costs nothing. */
+.composer-box::before,
+.composer-box::after {
+  content: '';
+  display: none;
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.composer-box::before {
+  background: var(--skin-accent);
+}
+
+.composer-box::after {
+  background: conic-gradient(
+    from var(--qc-angle),
+    transparent 0turn 0.55turn,
+    var(--skin-accent) 0.8turn,
+    var(--skin-accent-2) 0.93turn,
+    transparent 1turn
+  );
+}
+
+html[data-motion='full'] .composer-box.generating::after {
+  display: block;
+  animation:
+    composerFlow 2.6s linear infinite,
+    composerFadeIn var(--dur-slow) ease-out;
+}
+
+html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
+  display: block;
+  animation:
+    composerFlow 2.6s linear infinite,
+    composerFadeOut 0.7s ease-out forwards;
+}
+
+html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
+  display: block;
+  animation: composerFlash 0.7s ease-out forwards;
+}
+
+@keyframes composerFlow {
+  to {
+    --qc-angle: 1turn;
+  }
+}
+
+@keyframes composerFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes composerFadeOut {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes composerFlash {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .composer-box.multiline {
@@ -2817,6 +3525,10 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+html[data-glass] .action-bar {
+  background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+}
+
 .bar-left,
 .bar-right {
   display: flex;
@@ -2868,6 +3580,32 @@ onUnmounted(() => {
   gap: 3px;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+/* The keycaps of a hint light up when its shortcut is pressed (see flashHint). */
+html[data-motion='full'] .action-hint.flash .kbd {
+  animation: kbdPress 0.45s var(--ease-out);
+}
+
+html[data-motion='reduced'] .action-hint.flash .kbd {
+  animation: kbdLight 0.45s ease-out;
+}
+
+@keyframes kbdPress {
+  from {
+    background: var(--skin-accent-soft);
+    border-color: var(--skin-accent);
+    color: var(--skin-accent);
+    transform: translateY(1px);
+  }
+}
+
+@keyframes kbdLight {
+  from {
+    background: var(--skin-accent-soft);
+    border-color: var(--skin-accent);
+    color: var(--skin-accent);
+  }
 }
 
 .shortcuts-btn {

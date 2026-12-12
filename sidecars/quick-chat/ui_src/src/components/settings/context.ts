@@ -1,5 +1,12 @@
 import { inject, provide, type ComputedRef, type InjectionKey, type Ref } from 'vue'
-import type { AppSettings, ExternalPluginMeta, ModelOption, QuotaGroup, ThemeSkin } from '../../types'
+import type {
+  AppSettings,
+  ExternalPluginMeta,
+  ModelOption,
+  MotionLevel,
+  QuotaGroup,
+  ThemeSkin,
+} from '../../types'
 import type { SelectOption } from '../CustomSelect.vue'
 
 /**
@@ -16,11 +23,17 @@ export interface SettingsContext {
   pluginsDir: ComputedRef<string>
   hotkeyError: ComputedRef<string | null>
   translateHotkeyError: ComputedRef<string | null>
+  switchHotkeyError: ComputedRef<string | null>
+  /** Windows offers the acrylic backdrop (glassBackdrop can show). */
+  glassSupported: ComputedRef<boolean>
   /** Presets offered as the target of slash plugins and selection actions. */
   actionPresetOptions: ComputedRef<SelectOption[]>
   /** Bumps on every click inside the modal so panes can close their pop-up menus. */
   menuCloseTick: Ref<number>
   previewTheme: (skin: ThemeSkin) => void
+  previewMotion: (level: MotionLevel) => void
+  previewAmbience: (on: boolean) => void
+  previewGlass: (on: boolean) => void
   previewZoom: (zoom: number, scaleWindow: boolean) => void
   reloadPlugins: () => void
   refreshQuota: () => void

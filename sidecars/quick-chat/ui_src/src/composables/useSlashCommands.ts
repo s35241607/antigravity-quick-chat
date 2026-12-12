@@ -29,6 +29,9 @@ export interface SlashPaletteItem {
   needsArg?: boolean
 }
 
+const SWITCHER_CMDS = ['w', 'win']
+const SWITCHER_ITEM_ID = 'builtin-w'
+
 export interface SlashCommandDeps {
   settings: Ref<AppSettings>
   externalPlugins: Ref<ExternalPluginMeta[]>
@@ -96,6 +99,28 @@ export function useSlashCommands(deps: SlashCommandDeps) {
       (p) => !p.error && p.cmd.trim() && !disabledToolSet.value.has(p.id.toLowerCase())
     )
   )
+
+  // Built-in window switcher, "/w" or "/win". A user's own shortcut or plugin with the
+  // same keyword keeps working: the switcher then answers to the other name, or to none.
+  const switcherCmds = computed<string[]>(() => {
+    const taken = new Set<string>([
+      ...(settings.value.webShortcuts || []).map((s) => s.keyword.toLowerCase()),
+      ...enabledCustomPlugins.value.map((p) => p.cmd.toLowerCase()),
+      ...enabledExternalPlugins.value.map((p) => p.cmd.toLowerCase()),
+      ...enabledLocalTools.value.map((t) => t.cmd),
+    ])
+    return SWITCHER_CMDS.filter((c) => !taken.has(c))
+  })
+
+  /** The name the window switcher answers to; null when both are taken. */
+  const windowSwitcherCommand = computed<string | null>(() => switcherCmds.value[0] ?? null)
+
+  /** The search text after "/w " while the composer holds the switcher command; else null. */
+  const windowSwitcherQuery = computed<string | null>(() => {
+    const parsed = parsedSlash.value
+    if (!parsed || !parsed.hasSpace || !switcherCmds.value.includes(parsed.cmd)) return null
+    return parsed.arg
+  })
 
   const slashPaletteItems = computed<SlashPaletteItem[]>(() => {
     const parsed = parsedSlash.value
@@ -242,6 +267,20 @@ export function useSlashCommands(deps: SlashCommandDeps) {
       })
     }
 
+    // 5. Built-in window switcher: first when its name is typed in full, so Enter opens it
+    const swCmd = windowSwitcherCommand.value
+    if (swCmd && (!cmd || ['w', 'win', 'window'].some((a) => a.startsWith(cmd)) || '切換視窗'.includes(cmd))) {
+      const item: SlashPaletteItem = {
+        id: SWITCHER_ITEM_ID,
+        kind: 'builtin',
+        cmd: swCmd,
+        title: '切換視窗',
+        subtitle: '輸入幾個字找到開著的視窗，Enter 切過去',
+      }
+      if (switcherCmds.value.includes(cmd)) items.unshift(item)
+      else items.push(item)
+    }
+
     return items
   })
 
@@ -375,6 +414,12 @@ export function useSlashCommands(deps: SlashCommandDeps) {
       await handleClear()
       return
     }
+    if (item.id === SWITCHER_ITEM_ID) {
+      inputText.value = `/${item.cmd} ` // "/w " + query is the switcher's search box
+      resizeTextarea()
+      focusInput()
+      return
+    }
     if (item.kind === 'web' && item.shortcut) {
       const url = resolveShortcutUrl(item.shortcut, arg)
       inputText.value = ''
@@ -487,6 +532,8 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     slashActiveIdx,
     slashPaletteRef,
     slashPaletteItems,
+    windowSwitcherCommand,
+    windowSwitcherQuery,
     instantSuggestions,
     handleSlashMouseMove,
     executeSlashPaletteItem,

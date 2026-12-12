@@ -230,6 +230,8 @@
 }
 
 .qc-settings .tpl-dropdown {
+  /* Opens under its chip, at the right (main.css qc-pop). */
+  --pop-origin: top right;
   position: absolute;
   top: calc(100% + 5px);
   right: 0;
@@ -650,6 +652,139 @@
   font-size: 11px;
   color: var(--text-secondary);
   line-height: 1.45;
+}
+
+/* Cards with a thumbnail on top, like the theme cards (外觀與縮放: the motion levels
+   and the background effects). The thumbnail runs edge to edge; text sits below. */
+.qc-settings .section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qc-settings .section-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .mode-card.has-preview {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.qc-settings .mode-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 10px 9px;
+}
+
+.qc-settings .fx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qc-settings .fx-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.qc-settings .fx-card:hover {
+  border-color: var(--border-strong);
+}
+
+.qc-settings .fx-card.on:not(.muted) {
+  border-color: var(--skin-accent);
+}
+
+.qc-settings .fx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 10px 9px;
+}
+
+.qc-settings .fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qc-settings .fx-head .toggle-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Kept but would not take effect right now (the description says why). */
+.qc-settings .fx-card.muted .toggle-title {
+  color: var(--text-secondary);
+}
+
+.qc-settings .fx-card.muted .switch {
+  opacity: 0.6;
+}
+
+/* Ambience thumbnail: the theme's own scene (ThemeAmbience preview) behind a bubble
+   and the composer, so it reads as the window background. */
+.qc-settings .amb-thumb {
+  position: relative;
+  height: 56px;
+  overflow: hidden;
+  background: var(--bg-root);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qc-settings .amb-thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--skin-glow);
+}
+
+.qc-settings .amb-ui i {
+  position: absolute;
+  z-index: 1;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .amb-ui i:first-child {
+  left: 8%;
+  top: 10px;
+  width: 44%;
+  height: 15px;
+}
+
+.qc-settings .amb-ui i:last-child {
+  left: 6%;
+  right: 6%;
+  bottom: 7px;
+  height: 13px;
+  border-color: var(--border-strong);
+}
+
+@container settingsmodal (max-width: 500px) {
+  .qc-settings .fx-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Icons & Swatches */
@@ -1375,6 +1510,15 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* A setting that is kept but would not take effect right now (its note says why). */
+.qc-settings .toggle-row.muted .toggle-title {
+  color: var(--text-secondary);
+}
+
+.qc-settings .toggle-row.muted .switch {
+  opacity: 0.6;
 }
 
 .qc-settings .toggle-desc {

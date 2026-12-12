@@ -177,6 +177,10 @@ function place() {
   }
 
   style['--mp-max-height'] = `${maxH}px`
+  // The opening (main.css qc-pop) grows out of the corner nearest the trigger.
+  const alignX =
+    Math.abs(popLeft - left) < 1 ? 'left' : Math.abs(popLeft + popW - right) < 1 ? 'right' : 'center'
+  style['--pop-origin'] = `${openDirection.value === 'down' ? 'top' : 'bottom'} ${alignX}`
 
   popStyle.value = style
 }
@@ -320,7 +324,7 @@ defineExpose({ toggle, close, isOpen: open })
   </div>
 
   <Teleport to="body">
-    <Transition :name="openDirection === 'down' ? 'msel-pop-down' : 'msel-pop-up'">
+    <Transition :name="openDirection === 'down' ? 'qc-pop' : 'qc-pop-up'">
       <div v-if="open" ref="popRef" class="msel-pop" :style="popStyle">
         <ModelPicker
           :models="models"
@@ -496,28 +500,10 @@ defineExpose({ toggle, close, isOpen: open })
   }
 }
 
-/* Teleported popover host */
+/* Teleported popover host. It opens like every other popover (main.css qc-pop /
+   qc-pop-up, origin from place()). */
 .msel-pop {
   position: fixed;
   z-index: 3000;
-}
-
-.msel-pop-down-enter-active,
-.msel-pop-down-leave-active,
-.msel-pop-up-enter-active,
-.msel-pop-up-leave-active {
-  transition: opacity 0.13s ease, transform 0.13s ease;
-}
-
-.msel-pop-down-enter-from,
-.msel-pop-down-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.985);
-}
-
-.msel-pop-up-enter-from,
-.msel-pop-up-leave-to {
-  opacity: 0;
-  transform: translateY(4px) scale(0.985);
 }
 </style>

@@ -627,6 +627,189 @@ select {
   color: inherit;
 }
 
+/* Glass (DESIGN.md "Glass"): App.vue sets data-glass once the host shows the Windows 11
+   acrylic behind the page. Only the window background (80% theme colour) and the action
+   bar let it through; everything drawn on top keeps its opaque colour. The tint sits on
+   #app, under the shell: the shell parks transparent before a hide (App.vue
+   handleWillHide), and the next show must open on the tint, not on bare acrylic. */
+html[data-glass],
+html[data-glass] body {
+  background: transparent;
+}
+
+html[data-glass] #app {
+  background: color-mix(in srgb, var(--bg-root) 80%, transparent);
+}
+
+/* ============================================================
+   MOTION (DESIGN.md "Motion")
+   App.vue puts the effective level on <html data-motion>: full | reduced | off.
+   Decorative effects are written under html[data-motion='full'] only; 'reduced'
+   keeps the plain fades; 'off' drops transitions and one-shot animations.
+   Progress indicators (spinners, stop ring, busy pulse, streaming cursor) run at
+   every level.
+   ============================================================ */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 320ms;
+}
+
+/* Angle of the light running around the composer while a reply is generated. */
+@property --qc-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
+  transition: none !important;
+}
+
+/* WebView2 keeps the page "visible" after the window hides, so App.vue sets
+   data-paused from the host's will-hide hook to stop every running animation. */
+html[data-paused] *,
+html[data-paused] *::before,
+html[data-paused] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Theme change (App.vue withThemeReveal): the old look stays put while the new one
+   spreads over it in a circle, instead of the default cross-fade. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-motion='full'] .act-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* Popovers, dropdowns and palettes all open the same way: a fade, plus at full motion
+   a short spring out of the edge nearest their trigger.
+   - <Transition name="qc-pop"> opens downward, "qc-pop-up" upward; both also animate
+     the close. --pop-origin on the element moves the origin to a corner (top right).
+   - .qc-pop-in / .qc-pop-in-up: the same opening as a mount animation, for panels whose
+     rows vanish with their data (slash palette, window switcher): a close transition
+     would only fade an empty box.
+   - .qc-fade-in on a modal backdrop and .qc-modal-in on its card: a modal opening. */
+.qc-pop-enter-active,
+.qc-pop-up-enter-active {
+  transition: opacity var(--dur-fast) ease-out;
+}
+
+.qc-pop-leave-active,
+.qc-pop-up-leave-active {
+  transition: opacity var(--dur-fast) ease-in;
+}
+
+.qc-pop-enter-from,
+.qc-pop-leave-to,
+.qc-pop-up-enter-from,
+.qc-pop-up-leave-to {
+  opacity: 0;
+}
+
+html[data-motion='full'] .qc-pop-enter-active,
+html[data-motion='full'] .qc-pop-up-enter-active {
+  transition:
+    opacity var(--dur-fast) ease-out,
+    transform var(--dur-base) var(--ease-spring);
+}
+
+html[data-motion='full'] .qc-pop-leave-active,
+html[data-motion='full'] .qc-pop-up-leave-active {
+  transition:
+    opacity var(--dur-fast) ease-in,
+    transform var(--dur-fast) ease-in;
+}
+
+html[data-motion='full'] .qc-pop-enter-active,
+html[data-motion='full'] .qc-pop-leave-active {
+  transform-origin: var(--pop-origin, top center);
+}
+
+html[data-motion='full'] .qc-pop-up-enter-active,
+html[data-motion='full'] .qc-pop-up-leave-active {
+  transform-origin: var(--pop-origin, bottom center);
+}
+
+html[data-motion='full'] .qc-pop-enter-from {
+  transform: translateY(-6px) scale(0.95);
+}
+
+html[data-motion='full'] .qc-pop-leave-to {
+  transform: translateY(-4px) scale(0.98);
+}
+
+html[data-motion='full'] .qc-pop-up-enter-from {
+  transform: translateY(6px) scale(0.95);
+}
+
+html[data-motion='full'] .qc-pop-up-leave-to {
+  transform: translateY(4px) scale(0.98);
+}
+
+html[data-motion='full'] .qc-pop-in {
+  transform-origin: var(--pop-origin, top center);
+  animation:
+    qcFadeIn var(--dur-fast) ease-out,
+    qcDropIn var(--dur-base) var(--ease-spring);
+}
+
+html[data-motion='full'] .qc-pop-in-up {
+  transform-origin: var(--pop-origin, bottom center);
+  animation:
+    qcFadeIn var(--dur-fast) ease-out,
+    qcRiseIn var(--dur-base) var(--ease-spring);
+}
+
+html[data-motion='reduced'] .qc-pop-in,
+html[data-motion='reduced'] .qc-pop-in-up {
+  animation: qcFadeIn var(--dur-fast) ease-out;
+}
+
+html[data-motion='full'] .qc-fade-in,
+html[data-motion='reduced'] .qc-fade-in,
+html[data-motion='reduced'] .qc-modal-in {
+  animation: qcFadeIn var(--dur-base) ease-out;
+}
+
+html[data-motion='full'] .qc-modal-in {
+  animation:
+    qcFadeIn var(--dur-base) ease-out,
+    qcZoomIn var(--dur-slow) var(--ease-spring);
+}
+
+@keyframes qcFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes qcDropIn {
+  from {
+    transform: translateY(-6px) scale(0.95);
+  }
+}
+
+@keyframes qcRiseIn {
+  from {
+    transform: translateY(6px) scale(0.95);
+  }
+}
+
+@keyframes qcZoomIn {
+  from {
+    transform: scale(0.96);
+  }
+}
+
 /* Keyboard-first app: every button shows a focus ring for Tab / arrow navigation
    (mouse clicks do not match :focus-visible). */
 button:focus-visible {

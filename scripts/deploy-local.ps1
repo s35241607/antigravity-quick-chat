@@ -7,8 +7,9 @@
   2. remove stale __pycache__ folders in the installed sidecar (outside .venv)
   3. stop only this plugin's sidecar: the pythonw launcher inside the plugin's .venv and its child
      (Antigravity's sidecar manager restarts it within a few seconds)
-  4. wait up to -TimeoutSeconds for the new boot in quick-chat.log: "webview started" and both
-     hotkeys registered. Prints the new log lines and exits 1 if the boot is not confirmed.
+  4. wait up to -TimeoutSeconds for the new boot in quick-chat.log: "webview started" and the
+     toggle and translate hotkeys registered (the switch hotkey is optional: its status is only
+     reported). Prints the new log lines and exits 1 if the boot is not confirmed.
 
   Build the UI first (pnpm build in sidecars\quick-chat\ui_src): this script copies ui\index.html
   as it is on disk.
@@ -85,10 +86,16 @@ while ((Get-Date) -lt $deadline) {
         $fs.Dispose()
     }
     if ($fresh -match 'webview started' -and
-        $fresh -match "hotkey statuses: \{'toggle': \(True, None\), 'translate': \(True, None\)\}") {
+        $fresh -match "hotkey statuses: \{'toggle': \(True, None\), 'translate': \(True, None\)") {
         $started = ($fresh -split "`n" | Select-String 'webview started' | Select-Object -First 1).Line.Trim()
         Write-Host "Restarted OK: $started"
         Write-Host '  hotkeys: toggle and translate registered'
+        # The switch hotkey may be turned off ("") or taken by another program.
+        if ($fresh -match "'switch': \(True, None\)") {
+            Write-Host '  switch hotkey registered'
+        } elseif ($fresh -match "'switch': \((False, [^)]*)\)") {
+            Write-Host "  switch hotkey not registered: ($($Matches[1]))"
+        }
         exit 0
     }
 }

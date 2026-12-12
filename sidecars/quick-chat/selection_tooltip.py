@@ -20,7 +20,10 @@ _user32.SetWindowPos.argtypes = [
     wintypes.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
 ]
 _user32.SetWindowPos.restype = wintypes.BOOL
+_user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+_user32.SystemParametersInfoW.restype = wintypes.BOOL
 SW_SHOWNOACTIVATE = 4
+SPI_GETCLIENTAREAANIMATION = 0x1042
 
 try:
     _winmm = ctypes.WinDLL("winmm")
@@ -57,6 +60,89 @@ ANIM_INTERVAL_MS = 15
 BAR_PERIOD_S = 1.4
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
+
+# Motion (DESIGN.md "Motion"): the toolbar follows the page's level (resolve_motion).
+#   full    - the window fades in while rising out of the selection, the action chips
+#             appear one after another (SelectionActionBar.vue does the same), hover
+#             colours fade, a confirmation toast fades out;
+#   reduced - fades only (window, hover, toast);
+#   off     - everything instant.
+# The frame timer runs only while one of these plays (nothing runs at rest).
+ENTER_S = 0.18  # rise at full motion (the page's --dur-base)
+FADE_S = 0.12  # window fade (--dur-fast)
+RISE_DIP = 6.0  # how far the window travels while it appears
+HOVER_S = 0.12  # hover colour fade (--dur-fast)
+CHIP_S = 0.18  # one chip appearing
+CHIP_LEAD_S = 0.06  # before the first chip
+CHIP_STAGGER_S = 0.024  # between two chips
+CHIP_RISE_DIP = 4.0
+TOAST_OUT_S = 0.16  # a confirmation toast fades out instead of vanishing
+
+
+def resolve_motion(level: object, theme: str, system_reduced: bool) -> str:
+    """The level the toolbar runs at: utils/motion.ts resolveMotion(), for the native side.
+    The Windows "Animation effects" switch and the contrast theme lower full to reduced."""
+    if level == "off":
+        return "off"
+    if level == "reduced" or system_reduced or theme == "contrast":
+        return "reduced"
+    return "full"
+
+
+def system_reduced_motion() -> bool:
+    """True when Windows "Animation effects" is off (the page's prefers-reduced-motion)."""
+    enabled = wintypes.BOOL(1)
+    try:
+        ok = _user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0)
+    except Exception:
+        return False
+    return bool(ok) and not enabled.value
+
+
+def ease_out_cubic(t: float) -> float:
+    t = min(1.0, max(0.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def mix_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    """The colour `t` of the way from `a` to `b` (t clamped to 0..1)."""
+    t = min(1.0, max(0.0, t))
+    return (
+        int(round(a[0] + (b[0] - a[0]) * t)),
+        int(round(a[1] + (b[1] - a[1]) * t)),
+        int(round(a[2] + (b[2] - a[2]) * t)),
+    )
+
+
+def chip_progress(order: int, elapsed: float) -> float:
+    """0..1: how far chip number `order` (0-based) has appeared, `elapsed` seconds after
+    the toolbar opened at full motion. Chips after the ninth share the ninth's delay."""
+    start = CHIP_LEAD_S + min(max(order, 0), 8) * CHIP_STAGGER_S
+    return min(1.0, max(0.0, (elapsed - start) / CHIP_S))
+
+
+def chips_duration(count: int) -> float:
+    """Seconds until the last of `count` chips has fully appeared."""
+    return CHIP_LEAD_S + min(max(count - 1, 0), 8) * CHIP_STAGGER_S + CHIP_S
+
+
+def _mix_color(a: Any, b: Any, t: float) -> Any:
+    """System.Drawing.Color between `a` and `b`; `a` / `b` themselves at the ends, so a
+    settled frame paints exactly the cached colours."""
+    if t <= 0.0:
+        return a
+    if t >= 1.0:
+        return b
+    import System.Drawing as Drawing  # type: ignore
+
+    r, g, bl = mix_rgb((int(a.R), int(a.G), int(a.B)), (int(b.R), int(b.G), int(b.B)), t)
+    return Drawing.Color.FromArgb(r, g, bl)
+
+
+def _item_key(item: dict[str, Any]) -> tuple[str, str]:
+    """Stable identity of a toolbar button across re-layouts (a streamed result card is
+    laid out again many times a second; its hover fade must not restart)."""
+    return (str(item.get("kind", "")), str(item.get("id", "")))
 
 
 def _guarded(handler: Any) -> Any:
@@ -313,8 +399,12 @@ class FloatingSelectionTooltip:
         on_paste_result: Callable[[str], None] | None = None,
         should_ignore_blur: Callable[[int, int], bool] | None = None,
         on_continue_result: Callable[[str, str, str], None] | None = None,
+        get_motion: Callable[[], str] | None = None,
     ) -> None:
         self._get_host_form = get_host_form
+        # -> "full" | "reduced" | "off" (resolve_motion of the saved settings), read
+        # each time the toolbar appears.
+        self._get_motion = get_motion
         # (fg_hwnd, fg_pid) -> True when the new foreground is a transient focus thief
         # (e.g. the console window flashed by a background agy.exe start-up).
         self._should_ignore_blur = should_ignore_blur
@@ -365,6 +455,18 @@ class FloatingSelectionTooltip:
         self._font_label_family: str | None = None
         self._font_mono_family: str | None = None
         self._font_icon_family: str | None = None
+        # Transient animations (see ENTER_S ...); a start time of 0.0 means "not running".
+        self._motion: str = "full"
+        self._enter_t0: float = 0.0
+        self._enter_dur: float = ENTER_S
+        self._enter_rise: int = 0  # px the window starts below (+) / above (-) its place
+        self._enter_pos: tuple[int, int] = (0, 0)
+        self._chips_t0: float = 0.0
+        self._exit_t0: float = 0.0
+        self._hover_t: dict[tuple[str, str], float] = {}  # button key -> hover 0..1
+        self._hover_last: float = 0.0
+        # Set when an opening starts: the first frame timer tick re-bases its clocks.
+        self._rebase_clocks: bool = False
 
     def show(
         self,
@@ -439,7 +541,14 @@ class FloatingSelectionTooltip:
 
             def _ui_expire() -> None:
                 if self._mode == "toast" and self._toast_token is token:
-                    self._hide_on_ui_thread(restore_prev=False)
+                    if self._motion == "off" or not self._visible:
+                        self._hide_on_ui_thread(restore_prev=False)
+                        return
+                    # Fade out; the frame timer hides it at the end. Any new show
+                    # cancels this (_reset_transients).
+                    self._enter_t0 = 0.0
+                    self._exit_t0 = time.monotonic()
+                    self._sync_timer()
 
             def _expire_later() -> None:
                 time.sleep(duration)
@@ -500,19 +609,58 @@ class FloatingSelectionTooltip:
         if not self._hires_timer and _winmm is not None:
             self._hires_timer = _winmm.timeBeginPeriod(1) == 0
 
+        @_guarded
         def _on_tick(_sender: Any, _e: Any) -> None:
-            if not self._visible or not self._is_animating() or self._form is None or self._form.IsDisposed:
+            form = self._form
+            if not self._visible or form is None or form.IsDisposed:
                 self._stop_timer()
                 return
-            self._anim_step = (self._anim_step + 1) % 10000
-            # Only the painted chrome animates (dot, elapsed time, progress bar); the
-            # result TextBox is a child control and is not repainted by this.
-            rects = self._anim_rects
-            if not rects:
-                self._form.Invalidate()
-                return
-            for x, y, w, h in rects:
-                self._form.Invalidate(Drawing.Rectangle(x, y, w, h))
+            now = time.monotonic()
+            if self._rebase_clocks:
+                # An opening starts with the first frame that can reach the screen:
+                # showing and activating the window (and the first tick behind it)
+                # took ~100 ms in tests, longer than the whole fade, which would then
+                # jump straight to its end.
+                self._rebase_clocks = False
+                first = now - ANIM_INTERVAL_MS / 1000.0
+                if self._enter_t0:
+                    self._enter_t0 = max(self._enter_t0, first)
+                if self._chips_t0:
+                    self._chips_t0 = max(self._chips_t0, first)
+            # Toast fade-out: hide at the end (that stops this timer too).
+            if self._exit_t0:
+                p = (now - self._exit_t0) / TOAST_OUT_S
+                if p >= 1.0:
+                    self._exit_t0 = 0.0
+                    self._hide_on_ui_thread(restore_prev=False)
+                    return
+                form.Opacity = max(0.0, 1.0 - p)
+            if self._enter_t0:
+                self._apply_enter_frame(now)
+            full_repaint = False
+            if self._chips_t0:
+                full_repaint = True
+                if now - self._chips_t0 >= chips_duration(len(self._rects)):
+                    self._chips_t0 = 0.0
+            dirty = [] if full_repaint else self._step_hover(now)
+            if full_repaint:
+                self._step_hover(now)
+            progress = self._needs_progress()
+            if progress:
+                self._anim_step = (self._anim_step + 1) % 10000
+                # Only the painted chrome animates (dot, elapsed time, progress bar);
+                # the result TextBox is a child control and is not repainted by this.
+                if not self._anim_rects:
+                    full_repaint = True
+                else:
+                    dirty.extend(self._anim_rects)
+            if full_repaint:
+                form.Invalidate()
+            else:
+                for x, y, w, h in dirty:
+                    form.Invalidate(Drawing.Rectangle(x, y, w, h))
+            if not progress and not self._transients_active():
+                self._stop_timer()
 
         timer.Tick += _on_tick
         self._timer = timer
@@ -520,8 +668,159 @@ class FloatingSelectionTooltip:
         self._handlers = (*self._handlers[:6], _on_tick)
         timer.Start()
 
-    def _is_animating(self) -> bool:
+    def _sync_timer(self) -> None:
+        """Run the frame timer exactly while something moves: a run in flight (progress
+        bar) or a transient animation. Nothing runs at rest."""
+        if self._visible and (self._needs_progress() or self._transients_active()):
+            if self._timer is None:
+                self._start_timer()
+        else:
+            self._stop_timer()
+
+    def _needs_progress(self) -> bool:
+        """A run is in flight: the status dot, elapsed time and progress bar animate."""
         return self._mode == "busy" or (self._mode == "result" and self._streaming)
+
+    def _transients_active(self) -> bool:
+        return bool(self._enter_t0 or self._exit_t0 or self._chips_t0 or self._hover_moving())
+
+    def _is_shown(self) -> bool:
+        form = self._form
+        return bool(self._visible and form is not None and not form.IsDisposed and form.Visible)
+
+    def _current_motion(self) -> str:
+        if self._get_motion is None:
+            return "full"
+        try:
+            level = str(self._get_motion())
+        except Exception:
+            log.exception("tooltip motion level lookup failed")
+            return "full"
+        return level if level in ("full", "reduced", "off") else "full"
+
+    def _reset_transients(self) -> None:
+        """Stop every transient animation where it is and leave the window opaque. The
+        caller places the window (or has hidden it: a toast that was fading out is not
+        flashed back to full opacity)."""
+        self._enter_t0 = 0.0
+        self._exit_t0 = 0.0
+        self._chips_t0 = 0.0
+        self._rebase_clocks = False
+        form = self._form
+        if form is not None and not form.IsDisposed:
+            try:
+                if form.Opacity < 1.0:
+                    form.Opacity = 1.0
+            except Exception:
+                pass
+
+    def _start_enter(self, pos: tuple[int, int], above: bool) -> None:
+        """First frame of the opening: transparent and a few px toward the selection
+        (full); transparent only (reduced); in place and opaque (off)."""
+        import System.Drawing as Drawing  # type: ignore
+
+        form = self._form
+        x, y = pos
+        self._enter_pos = pos
+        if self._motion == "off":
+            self._enter_t0 = 0.0
+            if form.Opacity < 1.0:
+                form.Opacity = 1.0
+            form.Location = Drawing.Point(int(x), int(y))
+            return
+        rise = int(round(RISE_DIP * self._dpi_scale)) if self._motion == "full" else 0
+        # Above the selection it rises out of it; below the selection it drops out of it.
+        self._enter_rise = rise if above else -rise
+        self._enter_dur = ENTER_S if self._motion == "full" else FADE_S
+        self._enter_t0 = time.monotonic()
+        self._rebase_clocks = True
+        form.Opacity = 0.0
+        form.Location = Drawing.Point(int(x), int(y + self._enter_rise))
+
+    def _apply_enter_frame(self, now: float) -> None:
+        import System.Drawing as Drawing  # type: ignore
+
+        form = self._form
+        x, y = self._enter_pos
+        elapsed = now - self._enter_t0
+        if elapsed >= self._enter_dur:
+            self._enter_t0 = 0.0
+            form.Opacity = 1.0  # leaves the layered style: a plain window again
+            if self._enter_rise:
+                form.Location = Drawing.Point(int(x), int(y))
+            return
+        form.Opacity = ease_out_cubic(elapsed / FADE_S)
+        if self._enter_rise:
+            offset = int(round(self._enter_rise * (1.0 - ease_out_cubic(elapsed / self._enter_dur))))
+            form.Location = Drawing.Point(int(x), int(y + offset))
+
+    def _hover_key(self) -> tuple[str, str] | None:
+        if 0 <= self._hover_idx < len(self._rects):
+            return _item_key(self._rects[self._hover_idx][4])
+        return None
+
+    def _hover_moving(self) -> bool:
+        if self._motion == "off":
+            return False
+        target = self._hover_key()
+        if target is not None and self._hover_t.get(target, 0.0) < 1.0:
+            return True
+        return any(v > 0.0 for k, v in self._hover_t.items() if k != target)
+
+    def _step_hover(self, now: float) -> list[tuple[int, int, int, int]]:
+        """Move every button's hover level toward its goal; the rects to repaint."""
+        if self._motion == "off" or not self._hover_moving():
+            self._hover_last = 0.0
+            return []
+        dt = (now - self._hover_last) if self._hover_last else ANIM_INTERVAL_MS / 1000.0
+        self._hover_last = now
+        step = max(0.0, dt) / HOVER_S
+        target = self._hover_key()
+        if target is not None:
+            self._hover_t.setdefault(target, 0.0)
+        changed: set[tuple[str, str]] = set()
+        for key, value in list(self._hover_t.items()):
+            goal = 1.0 if key == target else 0.0
+            if value == goal:
+                continue
+            value = min(goal, value + step) if goal > value else max(goal, value - step)
+            if value <= 0.0:
+                del self._hover_t[key]
+            else:
+                self._hover_t[key] = value
+            changed.add(key)
+        # A little extra around each button: its border is drawn on the edge.
+        pad = max(1, int(round(self._dpi_scale)))
+        return [
+            (int(rx) - pad, int(ry) - pad, int(rw) + 2 * pad, int(rh) + 2 * pad)
+            for rx, ry, rw, rh, it in self._rects
+            if _item_key(it) in changed
+        ]
+
+    def _hover_level(self, idx: int, item: dict[str, Any]) -> float:
+        if self._motion == "off":
+            return 1.0 if idx == self._hover_idx else 0.0
+        return self._hover_t.get(_item_key(item), 0.0)
+
+    def _set_hover(self, idx: int) -> None:
+        """Mouse moved onto / off a button: fade its colours (or switch them at once)."""
+        import System.Windows.Forms as WF  # type: ignore
+
+        if idx == self._hover_idx:
+            return
+        # A fade that starts now measures its first step from now, not from whenever
+        # the last one ended.
+        if not self._hover_moving():
+            self._hover_last = time.monotonic()
+        self._hover_idx = idx
+        form = self._form
+        if form is None or form.IsDisposed:
+            return
+        form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
+        if self._motion == "off":
+            form.Invalidate()
+            return
+        self._sync_timer()
 
     def _action_items(self) -> list[dict[str, Any]]:
         return [a for a in self._last_actions[:9] if str(a.get("id", ""))]
@@ -575,18 +874,11 @@ class FloatingSelectionTooltip:
 
         @_guarded
         def _on_mouse_move(_sender: Any, e: Any) -> None:
-            idx = self._hit_test(int(e.X), int(e.Y))
-            if idx != self._hover_idx:
-                self._hover_idx = idx
-                form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
-                form.Invalidate()
+            self._set_hover(self._hit_test(int(e.X), int(e.Y)))
 
         @_guarded
         def _on_mouse_leave(_sender: Any, _e: Any) -> None:
-            if self._hover_idx != -1:
-                self._hover_idx = -1
-                form.Cursor = WF.Cursors.Default
-                form.Invalidate()
+            self._set_hover(-1)
 
         @_guarded
         def _on_mouse_down(_sender: Any, e: Any) -> None:
@@ -807,11 +1099,15 @@ class FloatingSelectionTooltip:
             return
         self._visible = False
         self._hover_idx = -1
+        self._hover_t = {}
         if self._form is not None and not self._form.IsDisposed:
             try:
                 self._form.Hide()
             except Exception:
                 pass
+        # Hiding is always instant (focus goes straight back to the target app); after
+        # Hide, so a toast fading out is not flashed back to full opacity.
+        self._reset_transients()
         if restore_prev:
             self._on_dismiss(True)
 
@@ -918,6 +1214,7 @@ class FloatingSelectionTooltip:
     def _position_and_show(self, total_w: int, total_h: int, activate: bool = True) -> None:
         import System.Drawing as Drawing  # type: ignore
 
+        was_shown = self._is_shown()
         form = self._ensure_form()
         scale = self._dpi_scale
 
@@ -943,7 +1240,20 @@ class FloatingSelectionTooltip:
 
         form.BackColor = Drawing.ColorTranslator.FromHtml(self._palette["bg"])
         form.Size = Drawing.Size(int(total_w), int(total_h))
-        form.Location = Drawing.Point(int(pos_x), int(pos_y))
+        pos = (int(pos_x), int(pos_y))
+        if not was_shown:
+            self._start_enter(pos, above=pos_y < atop)
+        elif self._enter_t0:
+            # Laid out again while still appearing (the busy pill right after a pick):
+            # keep appearing from the same offset, toward the new place.
+            dy = int(form.Location.Y) - self._enter_pos[1]
+            self._enter_pos = pos
+            form.Location = Drawing.Point(pos[0], pos[1] + dy)
+        else:
+            self._exit_t0 = 0.0  # a toast fading out, replaced in place
+            if form.Opacity < 1.0:
+                form.Opacity = 1.0
+            form.Location = Drawing.Point(*pos)
         self._shown_at = time.monotonic()
         self._visible = True
 
@@ -987,6 +1297,8 @@ class FloatingSelectionTooltip:
             idx = self._hit_test(int(pt.X), int(pt.Y))
         except Exception:
             idx = -1
+        if idx != self._hover_idx and not self._hover_moving():
+            self._hover_last = time.monotonic()
         self._hover_idx = idx
         try:
             self._form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
@@ -998,12 +1310,15 @@ class FloatingSelectionTooltip:
         Retry + Close) or toast (confirmation, shown without focus)."""
         import System.Drawing as Drawing  # type: ignore
 
+        self._refresh_motion()
         self._ensure_form()
         self._set_result_box_visible(False)
         self._mode = mode
         self._status_text = text
         self._streaming = False
         self._anim_step = 0
+        self._chips_t0 = 0.0
+        self._hover_t = {}  # new buttons
         if mode == "busy":
             self._busy_started = time.monotonic()
         scale = self._dpi_scale
@@ -1053,11 +1368,8 @@ class FloatingSelectionTooltip:
         total_w = (cur_x - btn_gap if buttons else pad_x + status_w) + pad_x
         total_h = btn_h + pad_y * 2
 
-        if self._is_animating():
-            self._start_timer()
-        else:
-            self._stop_timer()
         self._position_and_show(total_w, total_h, activate=(mode != "toast"))
+        self._sync_timer()
 
     def _result_suffix(self) -> str:
         if self._streaming:
@@ -1072,7 +1384,11 @@ class FloatingSelectionTooltip:
         import System.Drawing as Drawing  # type: ignore
         import System.Windows.Forms as WF  # type: ignore
 
+        self._refresh_motion()
         self._ensure_form()
+        if self._mode != "result":
+            self._hover_t = {}  # new buttons; a streamed re-layout keeps its hover fade
+        self._chips_t0 = 0.0
         self._mode = "result"
         self._status_text = title
         self._result_text = result
@@ -1238,13 +1554,9 @@ class FloatingSelectionTooltip:
             else:
                 ob.Visible = False
 
-        if self._is_animating():
-            if self._timer is None:
-                self._start_timer()
-        else:
-            self._stop_timer()
         self._position_and_show(int(total_w), int(total_h))
         self._refresh_hover()
+        self._sync_timer()
 
     def _show_on_ui_thread(
         self,
@@ -1257,6 +1569,8 @@ class FloatingSelectionTooltip:
         import System.Drawing as Drawing  # type: ignore
 
         self._stop_timer()
+        self._reset_transients()
+        self._refresh_motion()
         self._ensure_form()
         self._set_result_box_visible(False)
         self._mode = "actions"
@@ -1339,7 +1653,18 @@ class FloatingSelectionTooltip:
         total_h = cur_y + btn_h + pad_y
         self._rects = rects
         self._hover_idx = -1
+        self._hover_t = {}
+        # Full motion: the chips appear one after another (also after 換動作).
+        self._chips_t0 = time.monotonic() if self._motion == "full" else 0.0
+        self._rebase_clocks = self._rebase_clocks or bool(self._chips_t0)
         self._position_and_show(total_w, total_h)
+        self._sync_timer()
+
+    def _refresh_motion(self) -> None:
+        """Each fresh appearance reads the motion level again (the setting may have
+        changed); a re-layout of a shown toolbar keeps the level it opened with."""
+        if not self._is_shown():
+            self._motion = self._current_motion()
 
     def _paint(self, g: Any) -> None:
         import System.Drawing as Drawing  # type: ignore
@@ -1393,9 +1718,18 @@ class FloatingSelectionTooltip:
 
         anim_rects: list[tuple[int, int, int, int]] = []
         self._anim_collect = anim_rects
+        # Full motion, just opened: chip i is `appear` of the way in, rising into place
+        # with its colours coming out of the background (GDI text cannot be drawn
+        # translucent, so the fade is a colour mix).
+        chips_elapsed = (time.monotonic() - self._chips_t0) if self._chips_t0 else None
         for idx, (rx, ry, rw, rh, it) in enumerate(self._rects):
-            hovered = idx == self._hover_idx
+            hv = self._hover_level(idx, it)
             kind = it["kind"]
+            appear = 1.0 if chips_elapsed is None else ease_out_cubic(chip_progress(idx, chips_elapsed))
+            if appear <= 0.0:
+                continue
+            if appear < 1.0:
+                ry = ry + int(round((1.0 - appear) * CHIP_RISE_DIP * scale))
 
             if kind == "status":
                 self._paint_status(g, rx, ry, rw, rh, font_label, font_icon, flags_left, flags_center,
@@ -1424,9 +1758,9 @@ class FloatingSelectionTooltip:
                 # Ghost action button (Web UI .act-btn.ghost): no fill or border at
                 # rest, accent tint on hover, success colour once copied.
                 copied = bool(it.get("copied"))
-                fill_col = c_accent_bg if hovered else c_bg
-                fg_col = c_success if copied else c_accent if hovered else c_muted
-                if hovered:
+                fill_col = _mix_color(c_bg, c_accent_bg, hv)
+                fg_col = c_success if copied else _mix_color(c_muted, c_accent, hv)
+                if hv > 0.0:
                     gpath = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
                     br_g = Drawing.SolidBrush(fill_col)
                     g.FillPath(br_g, gpath)
@@ -1461,28 +1795,45 @@ class FloatingSelectionTooltip:
                 )
                 continue
 
-            if kind == "close" and it.get("style") != "pill":
-                fill_col = c_hover if hovered else c_bg
-                txt_col = c_text if hovered else c_muted
-            elif kind in ("custom", "cancel") or it.get("style") == "pill":
-                fill_col = c_accent_bg if hovered else c_elev if kind != "custom" else c_bg
-                txt_col = c_accent if hovered else c_muted
+            pill = it.get("style") == "pill"
+            if kind == "close" and not pill:
+                rest_fill = c_bg
+                fill_col = _mix_color(c_bg, c_hover, hv)
+                txt_col = _mix_color(c_muted, c_text, hv)
+            elif kind in ("custom", "cancel") or pill:
+                rest_fill = c_elev if kind != "custom" else c_bg
+                fill_col = _mix_color(rest_fill, c_accent_bg, hv)
+                txt_col = _mix_color(c_muted, c_accent, hv)
             else:
-                fill_col = c_accent_bg if hovered else c_elev
-                txt_col = c_accent if hovered else c_text
+                rest_fill = c_elev
+                fill_col = _mix_color(c_elev, c_accent_bg, hv)
+                txt_col = _mix_color(c_text, c_accent, hv)
+            # Buttons with no border at rest grow one out of their own fill on hover.
+            has_border = kind == "action" or pill or hv > 0.0
+            border_col = _mix_color(c_border if (kind == "action" or pill) else rest_fill, c_accent, hv)
+            badge_bg = _mix_color(c_bg, c_accent, hv)
+            # The digit switches colour halfway through the badge fill: blended, both
+            # would pass through the same mid colour and the digit would vanish.
+            num_col = c_bg if hv >= 0.5 else c_accent
+            if appear < 1.0:
+                fill_col = _mix_color(c_bg, fill_col, appear)
+                txt_col = _mix_color(fill_col, txt_col, appear)
+                border_col = _mix_color(c_bg, border_col, appear)
+                badge_bg = _mix_color(fill_col, badge_bg, appear)
+                num_col = _mix_color(badge_bg, num_col, appear)
 
             path = make_round_path(float(rx), float(ry), float(rw), float(rh), sc(7.0))
             brush_fill = Drawing.SolidBrush(fill_col)
             g.FillPath(brush_fill, path)
             brush_fill.Dispose()
 
-            if kind == "action" or it.get("style") == "pill" or hovered:
-                pen_btn = Drawing.Pen(c_accent if hovered else c_border, float(max(1.0, sc(1.0))))
+            if has_border:
+                pen_btn = Drawing.Pen(border_col, float(max(1.0, sc(1.0))))
                 g.DrawPath(pen_btn, path)
                 pen_btn.Dispose()
             path.Dispose()
 
-            if kind == "close" and it.get("style") != "pill":
+            if kind == "close" and not pill:
                 WF.TextRenderer.DrawText(
                     g,
                     "×",
@@ -1497,14 +1848,12 @@ class FloatingSelectionTooltip:
                 bw = int(round(sc(18)))
                 bh = int(round(sc(18)))
                 by = int(round(ry + (rh - bh) / 2.0))
-                badge_bg = c_accent if hovered else c_bg
                 bpath = make_round_path(float(bx), float(by), float(bw), float(bh), sc(4.5))
                 br_b = Drawing.SolidBrush(badge_bg)
                 g.FillPath(br_b, bpath)
                 br_b.Dispose()
                 bpath.Dispose()
 
-                num_col = c_bg if hovered else c_accent
                 WF.TextRenderer.DrawText(
                     g,
                     str(it["num"]),
@@ -1535,9 +1884,9 @@ class FloatingSelectionTooltip:
                     fill_col,
                     flags_center,
                 )
-        if self._is_animating():
+        if self._needs_progress():
             self._paint_progress_bar(g, fw, fh, c_accent)
-        self._anim_rects = anim_rects if self._is_animating() else []
+        self._anim_rects = anim_rects if self._needs_progress() else []
 
     def _paint_progress_bar(self, g: Any, fw: int, fh: int, c_accent: Any) -> None:
         """Indeterminate bar sliding along the bottom edge while a run is in flight."""
@@ -1592,7 +1941,7 @@ class FloatingSelectionTooltip:
                 dot_col = c_success
             else:
                 dot_col = c_accent
-            if self._is_animating():
+            if self._needs_progress():
                 # Breathing dot: fades between 35% and 100% opacity.
                 t = time.monotonic()
                 alpha = int(90 + 165 * (0.5 + 0.5 * math.sin(t * 2 * math.pi / 1.1)))
@@ -1600,7 +1949,7 @@ class FloatingSelectionTooltip:
             br_dot = Drawing.SolidBrush(dot_col)
             g.FillEllipse(br_dot, x, dot_y, dot_d, dot_d)
             br_dot.Dispose()
-            if self._is_animating():
+            if self._needs_progress():
                 self._anim_collect.append((x - 1, dot_y - 1, dot_d + 2, dot_d + 2))
 
         tx = int(rx + sc(16))
@@ -1620,7 +1969,7 @@ class FloatingSelectionTooltip:
         if suffix:
             sx = tx + main_w + int(sc(8))
             sw = int(rx + rw) - sx
-            if self._is_animating() and sw > 0:
+            if self._needs_progress() and sw > 0:
                 self._anim_collect.append((sx, int(ry), sw, int(rh)))
             if sw > 4:
                 WF.TextRenderer.DrawText(

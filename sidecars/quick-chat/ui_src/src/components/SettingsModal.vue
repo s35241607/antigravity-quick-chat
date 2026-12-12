@@ -4,7 +4,15 @@ import { X, Check, Sliders, Layers, Palette, Globe, Puzzle, Sparkles } from 'luc
 import type { SelectOption } from './CustomSelect.vue'
 import { LOCAL_SLASH_COMMANDS } from '../utils/localTools'
 import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from '../utils/webShortcuts'
-import { THEME_SKINS, type AppSettings, type ExternalPluginMeta, type ModelOption, type QuotaGroup, type ThemeSkin } from '../types'
+import {
+  THEME_SKINS,
+  type AppSettings,
+  type ExternalPluginMeta,
+  type ModelOption,
+  type MotionLevel,
+  type QuotaGroup,
+  type ThemeSkin,
+} from '../types'
 import { provideSettingsContext } from './settings/context'
 import PresetsPane from './settings/PresetsPane.vue'
 import ShortcutsPane from './settings/ShortcutsPane.vue'
@@ -23,12 +31,17 @@ const props = defineProps<{
   pluginsDir?: string
   hotkeyError: string | null
   translateHotkeyError: string | null
+  switchHotkeyError: string | null
+  glassSupported?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'save', nextSettings: AppSettings): void
   (e: 'preview-theme', skin: ThemeSkin): void
+  (e: 'preview-motion', level: MotionLevel): void
+  (e: 'preview-ambience', on: boolean): void
+  (e: 'preview-glass', on: boolean): void
   (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
   (e: 'reload-plugins'): void
   (e: 'refresh-quota'): void
@@ -41,6 +54,9 @@ const draft = ref<AppSettings>(JSON.parse(JSON.stringify(props.settings)))
 if (typeof draft.value.uiZoom !== 'number') draft.value.uiZoom = 100
 if (typeof draft.value.scaleWindowWithZoom !== 'boolean') draft.value.scaleWindowWithZoom = true
 if (!draft.value.selectionActionMode) draft.value.selectionActionMode = 'tooltip'
+if (typeof draft.value.switchHotkey !== 'string') draft.value.switchHotkey = 'Alt+W'
+if (typeof draft.value.ambientEffects !== 'boolean') draft.value.ambientEffects = false
+if (typeof draft.value.glassBackdrop !== 'boolean') draft.value.glassBackdrop = false
 if (!Array.isArray(draft.value.webShortcuts)) {
   draft.value.webShortcuts = JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS))
 }
@@ -76,7 +92,7 @@ const navMeta: Record<NavSection, { title: string; subtitle: string }> = {
   },
   appearance: {
     title: '外觀與縮放',
-    subtitle: `即時預覽介面縮放比例與 ${THEME_SKINS.length} 款暗色 / 亮色風格主題`,
+    subtitle: `即時預覽介面縮放、動畫、視窗背景與 ${THEME_SKINS.length} 款風格主題`,
   },
   general: {
     title: '熱鍵與效能',
@@ -110,9 +126,14 @@ provideSettingsContext({
   pluginsDir: computed(() => props.pluginsDir || ''),
   hotkeyError: computed(() => props.hotkeyError),
   translateHotkeyError: computed(() => props.translateHotkeyError),
+  switchHotkeyError: computed(() => props.switchHotkeyError),
+  glassSupported: computed(() => props.glassSupported === true),
   actionPresetOptions,
   menuCloseTick,
   previewTheme: (skin: ThemeSkin) => emit('preview-theme', skin),
+  previewMotion: (level: MotionLevel) => emit('preview-motion', level),
+  previewAmbience: (on: boolean) => emit('preview-ambience', on),
+  previewGlass: (on: boolean) => emit('preview-glass', on),
   previewZoom: (zoom: number, scaleWindow: boolean) => emit('preview-zoom', zoom, scaleWindow),
   reloadPlugins: () => emit('reload-plugins'),
   refreshQuota: () => emit('refresh-quota'),
@@ -125,11 +146,11 @@ function handleSave() {
 
 <template>
   <div
-    class="qc-settings modal-backdrop"
+    class="qc-settings modal-backdrop qc-fade-in"
     @mousedown.self="emit('close')"
     @click="menuCloseTick++"
   >
-    <div class="modal-card">
+    <div class="modal-card qc-modal-in">
       <div class="modal-shell">
         <!-- Left Navigation Rail -->
         <aside class="nav-rail">

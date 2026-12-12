@@ -4,6 +4,8 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
+
 import storage
 
 
@@ -23,6 +25,32 @@ def test_normalize_repairs_bad_values(data_dir: Path) -> None:
     assert s["historyRetentionDays"] == 30
     assert s["idleReclaimMinutes"] == 0
     assert s["trustedPlugins"] == {}
+
+
+def test_motion_level_defaults_and_validates(data_dir: Path) -> None:
+    assert storage.load_settings()["motionLevel"] == "full"
+    (data_dir / "settings.json").write_text(json.dumps({"motionLevel": "wild"}), encoding="utf-8")
+    assert storage.load_settings()["motionLevel"] == "full"
+    (data_dir / "settings.json").write_text(json.dumps({"motionLevel": "off"}), encoding="utf-8")
+    assert storage.load_settings()["motionLevel"] == "off"
+
+
+@pytest.mark.parametrize("key", ["ambientEffects", "glassBackdrop"])
+def test_visual_extras_are_opt_in(data_dir: Path, key: str) -> None:
+    assert storage.load_settings()[key] is False
+    for raw in ("false", "true", 1, None):
+        (data_dir / "settings.json").write_text(json.dumps({key: raw}), encoding="utf-8")
+        assert storage.load_settings()[key] is False
+    (data_dir / "settings.json").write_text(json.dumps({key: True}), encoding="utf-8")
+    assert storage.load_settings()[key] is True
+
+
+def test_switch_hotkey_defaults_and_can_be_disabled(data_dir: Path) -> None:
+    assert storage.load_settings()["switchHotkey"] == "Alt+W"
+    (data_dir / "settings.json").write_text(json.dumps({"switchHotkey": 5}), encoding="utf-8")
+    assert storage.load_settings()["switchHotkey"] == "Alt+W"
+    (data_dir / "settings.json").write_text(json.dumps({"switchHotkey": ""}), encoding="utf-8")
+    assert storage.load_settings()["switchHotkey"] == ""
 
 
 def test_corrupt_file_is_kept_not_overwritten(data_dir: Path) -> None:
