@@ -641,6 +641,25 @@ html[data-glass] #app {
   background: color-mix(in srgb, var(--bg-root) 80%, transparent);
 }
 
+/* Ambience (DESIGN.md "Ambience"): App.vue sets data-ambience while ThemeAmbience draws.
+   The conversation cards let the faint effect through instead of blocking it; code keeps
+   more of its own colour, and the composer and popovers stay opaque. */
+html[data-ambience] .assistant-card {
+  background: color-mix(in srgb, var(--bg-surface) 40%, transparent);
+}
+
+html[data-ambience] .user-pill {
+  background: color-mix(in srgb, var(--bg-user-bubble) 55%, transparent);
+}
+
+html[data-ambience] .assistant-card .code-block {
+  background: color-mix(in srgb, var(--bg-code) 65%, transparent);
+}
+
+html[data-ambience] .assistant-card .code-block-header {
+  background: color-mix(in srgb, var(--bg-code-header) 65%, transparent);
+}
+
 /* ============================================================
    MOTION (DESIGN.md "Motion")
    App.vue puts the effective level on <html data-motion>: full | reduced | off.

@@ -132,6 +132,7 @@ Effects must stay calm and cost nothing while Flit is hidden or idle.
 ### Ambience (`ambientEffects`, off by default)
 - `ThemeAmbience.vue` draws one layer behind the content (`pointer-events: none`, `contain: strict`), at full motion only, never in the `contrast` theme.
 - One effect per theme family: aurora drift, falling sakura petals (both sakura themes), terminal scanlines with a slow sweep, cyberpunk scanlines with a rare neon flicker, twinkling stars (midnight, oled), and a slow glow breathe for the rest.
+- While an effect is drawn the page carries `html[data-ambience]`, and the conversation lets it through: assistant cards at 40% `--bg-surface`, user bubbles at 55% `--bg-user-bubble`, code blocks at 65% of their own colours (the effect is faint, so anything denser hides it). The composer, popovers and modals stay opaque.
 - Keep it faint: solid shapes (blobs, petals) at most `0.25` opacity, small points (stars) at most `0.45`; layers that reuse the theme's own faint `--skin-glow` may go to about `0.55`.
 - Paused (`.idle`) whenever Flit is not the foreground window, by `data-paused` when hidden, and while Settings is open (the blurred modal backdrop would repaint every frame); the Appearance card plays the effect in its thumbnail instead, at a faster tempo, only while hovered or focused.
 

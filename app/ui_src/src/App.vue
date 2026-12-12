@@ -55,6 +55,7 @@ import { buildCalcResult } from './utils/localTools'
 import {
   REVEAL_INTERVAL_MS,
   ambienceEnabled,
+  ambienceKind,
   resolveMotion,
   revealStep,
   takeChars,
@@ -290,6 +291,15 @@ const ambienceOn = computed(() =>
   ambienceEnabled(ambiencePreview.value ?? settings.value.ambientEffects, effectiveMotion.value)
 )
 const ambienceSkin = computed(() => themePreview.value ?? settings.value.theme)
+// Cards turn see-through only while the effect is drawn (main.css "Ambience").
+watch(
+  () => ambienceOn.value && ambienceKind(ambienceSkin.value) !== null,
+  (on) => {
+    if (on) document.documentElement.dataset.ambience = ''
+    else delete document.documentElement.dataset.ambience
+  },
+  { immediate: true }
+)
 const windowFocused = ref(typeof document.hasFocus === 'function' ? document.hasFocus() : true)
 function handleWindowFocus() {
   windowFocused.value = true
@@ -368,6 +378,7 @@ function revealShell() {
 // Any press means the window is in use: never leave it parked (see handleWillHide).
 function handlePointerDownCapture(e: PointerEvent) {
   lastPointer = { x: e.clientX, y: e.clientY }
+  windowFocused.value = true
   revealShell()
 }
 
@@ -1682,6 +1693,9 @@ onMounted(() => {
   window.__flitEvent = handleStreamEvent
   window.__flitAction = handleHostAction
   window.__flitFocus = () => {
+    // The host just brought the window forward. WebView2 does not always fire 'focus'
+    // when a hidden window is shown again, which left the ambience paused (.idle).
+    windowFocused.value = true
     revealShell()
     focusInput()
   }
