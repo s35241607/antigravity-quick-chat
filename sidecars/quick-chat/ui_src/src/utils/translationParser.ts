@@ -30,7 +30,10 @@ export function parseTranslation(raw: string): ParsedTranslation {
     items: [],
     notes: '',
   }
-  if (!raw || !/\[(MAIN|ALT|ITEM)/i.test(raw)) {
+  // Every structured form needs a closing tag; requiring one (and capping the size)
+  // keeps the lazy back-referencing regex below from going quadratic on a long reply
+  // full of unclosed openers.
+  if (!raw || raw.length > 20000 || !/\[\/(MAIN|ALT|ITEM)\]/i.test(raw)) {
     return result
   }
 

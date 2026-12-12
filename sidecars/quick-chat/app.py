@@ -245,6 +245,7 @@ class QuickChatApp:
         self._model_overrides: dict[str, str] = {}
         self._lock = threading.Lock()
         self._toggle_lock = threading.Lock()
+        self._show_lock = threading.Lock()
         self._selection_lock = threading.Lock()
         # monotonic deadline while a native file picker is open (0 = none)
         self._file_dialog_until: float = 0.0
@@ -742,18 +743,19 @@ class QuickChatApp:
         }
 
     def hide_window(self) -> None:
+        # Runs on the UI thread too (window closing), so _lock is held only for the flag
+        # flip, never across window.hide() — which Invokes onto the UI thread.
         with self._lock:
-            if not self.window:
+            window = self.window
+            if not window or not self.visible:
                 return
-            if not self.visible:
-                return
-            try:
-                log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
-                # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
-                self.visible = False
-                self.window.hide()
-            except Exception:
-                log.exception("hide_window failed")
+            # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
+            self.visible = False
+        try:
+            log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
+            window.hide()
+        except Exception:
+            log.exception("hide_window failed")
 
     def _get_native_hwnd(self) -> int:
         try:
@@ -915,20 +917,26 @@ class QuickChatApp:
             fg_hwnd, fg_pid = get_foreground_info()
             if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
                 self._prev_hwnd = fg_hwnd
-        with self._lock:
-            if not self.window:
+        # _show_lock serializes show sequences; it is never taken on the UI thread, so it
+        # may be held across window.show() / SetWindowPos (both wait on the UI thread).
+        with self._show_lock:
+            with self._lock:
+                window = self.window
+                was_visible = self.visible
+            if not window:
                 return
             try:
                 hwnd = self._get_native_hwnd()
-                if not self.visible and move_window_to_active_monitor(hwnd, anchor_point):
+                if not was_visible and move_window_to_active_monitor(hwnd, anchor_point):
                     log.info("moved window to active monitor (anchor=%s)", anchor_point)
                     self._refit_window_mode(hwnd)
                 self._last_shown_at = time.monotonic()
                 self._suppress_blur(0.9)
                 log.info("show_window called (hwnd=%s)", hwnd)
-                self.window.show()
+                window.show()
                 hwnd = self._get_native_hwnd()
-                self.visible = True
+                with self._lock:
+                    self.visible = True
             except Exception:
                 log.exception("show_window failed")
         if hwnd:

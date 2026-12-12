@@ -386,6 +386,38 @@ def _codex_transcript(history: list[tuple[str, str]]) -> str:
     return "\n\n".join(lines)
 
 
+
+# Abort a busy turn after this many seconds without any output from the CLI.
+STALL_TIMEOUT_S = 300
+# Replayed API / Codex history: most recent turns kept, attachments only in the newest.
+HISTORY_MAX_TURNS = 20
+_BUSY_ERROR = "目前這個主題仍在回覆中，請稍候或先點擊停止。"
+
+
+def _trim_history(history: list[Any]) -> None:
+    """Keep the last HISTORY_MAX_TURNS user/assistant pairs and drop base64 attachments
+    from all but the latest pair, so each request stays small instead of re-sending
+    every pasted screenshot forever."""
+    excess = len(history) - HISTORY_MAX_TURNS * 2
+    if excess > 0:
+        del history[:excess]
+    for turn in history[:-2]:
+        if not isinstance(turn, dict):
+            continue
+        if isinstance(turn.get("parts"), list):  # Gemini
+            turn["parts"] = [
+                p if "inlineData" not in p else {"text": "[附件已省略]"} for p in turn["parts"]
+            ]
+        content = turn.get("content")
+        if isinstance(content, list):  # Claude API
+            turn["content"] = [
+                b
+                if not (isinstance(b, dict) and b.get("type") in ("image", "document"))
+                else {"type": "text", "text": "[附件已省略]"}
+                for b in content
+            ]
+
+
 @dataclass
 class PresetSession:
     preset_id: str
@@ -470,20 +502,30 @@ class AgyBridge:
             self._anthropic_api_key = str(anthropic_api_key or "")
 
     def _reaper_loop(self) -> None:
-        while not self._stop_reaper.wait(timeout=60.0):
+        while not self._stop_reaper.wait(timeout=15.0):
+            now = time.monotonic()
             minutes = self._idle_reclaim_minutes
-            if minutes <= 0:
-                continue
-            cutoff = time.monotonic() - (minutes * 60.0)
+            cutoff = now - (minutes * 60.0) if minutes > 0 else float("-inf")
             to_reap: list[PresetSession] = []
+            stalled: list[PresetSession] = []
             with self._lock:
                 for pid, sess in list(self._sessions.items()):
+                    if sess.busy:
+                        # A turn with no output at all for this long is a hung CLI:
+                        # without this it stays busy forever and blocks hide-on-blur.
+                        if now - sess.last_activity > STALL_TIMEOUT_S:
+                            stalled.append(self._sessions.pop(pid))
+                        continue
                     if pid == INLINE_STANDBY:
                         # The single standby inline process is the selection-action fast
                         # path; reclaiming it would bring back the ~3.6s cold start.
                         continue
-                    if not sess.busy and sess.last_activity < cutoff:
+                    if sess.last_activity < cutoff:
                         to_reap.append(self._sessions.pop(pid))
+            for sess in stalled:
+                log.warning("turn stalled for %ss, aborting (%s)", STALL_TIMEOUT_S, sess.preset_id)
+                self._turn_finished(sess, False, "", "回覆逾時（超過 5 分鐘沒有任何進度），已中止。請再試一次。")
+                self._terminate_session(sess, auto_clean=self._auto_clean)
             for sess in to_reap:
                 self._terminate_session(sess, auto_clean=self._auto_clean)
                 self._emit(
@@ -731,6 +773,9 @@ class AgyBridge:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                # Any event (tool step, thinking, text) counts as progress for the
+                # stall watchdog in _reaper_loop.
+                session.last_activity = time.monotonic()
                 if isinstance(event, dict):
                     handler(session, event)
         except Exception:
@@ -840,10 +885,9 @@ class AgyBridge:
         images: list[dict[str, Any]],
         model: str = "gemini-2.5-flash",
     ) -> None:
-        cancel_ev = threading.Event()
-        self._api_cancel[preset_id] = cancel_ev
-        with self._lock:
-            self._api_busy.add(preset_id)
+        cancel_ev = self._begin_external(preset_id, message_id)
+        if cancel_ev is None:
+            return
         history = self._api_histories.setdefault(preset_id, [])
 
         user_parts: list[dict[str, Any]] = []
@@ -921,6 +965,7 @@ class AgyBridge:
                 full_text = "".join(acc)
                 if full_text:
                     history.append({"role": "model", "parts": [{"text": full_text}]})
+                    _trim_history(history)
                 self._emit(
                     {
                         "type": "done",
@@ -1062,6 +1107,7 @@ class AgyBridge:
         history.append(
             {"role": "assistant", "content": [b.model_dump(mode="json", exclude_none=True) for b in final.content]}
         )
+        _trim_history(history)
         usage = getattr(final, "usage", None)
         tokens = None
         if usage is not None:
@@ -1192,11 +1238,21 @@ class AgyBridge:
 
         return on_delta, on_done, on_error
 
-    def _begin_external(self, preset_id: str) -> threading.Event:
+    def _begin_external(self, preset_id: str, message_id: str) -> threading.Event | None:
+        """Mark an API / Codex turn as running. Returns None (after reporting the error)
+        when this preset already has one: two overlapping turns would share and corrupt
+        the same history, and the first to end would clear the busy flag early."""
+        with self._lock:
+            if preset_id in self._api_busy:
+                busy = True
+            else:
+                busy = False
+                self._api_busy.add(preset_id)
+        if busy:
+            self._emit({"type": "error", "presetId": preset_id, "messageId": message_id, "error": _BUSY_ERROR})
+            return None
         cancel_ev = threading.Event()
         self._api_cancel[preset_id] = cancel_ev
-        with self._lock:
-            self._api_busy.add(preset_id)
         return cancel_ev
 
     def _end_external(self, preset_id: str) -> None:
@@ -1212,7 +1268,9 @@ class AgyBridge:
         model: str,
         attachments: list[dict[str, Any]],
     ) -> None:
-        cancel_ev = self._begin_external(preset_id)
+        cancel_ev = self._begin_external(preset_id, message_id)
+        if cancel_ev is None:
+            return
         history = self._claude_histories.setdefault(preset_id, [])
         raw_model = split_engine(model)[1]
         system = self._build_initial_instructions(system_prompt, ENGINE_CLAUDE_API)
@@ -1236,7 +1294,9 @@ class AgyBridge:
         model: str,
         attachments: list[dict[str, Any]],
     ) -> None:
-        cancel_ev = self._begin_external(preset_id)
+        cancel_ev = self._begin_external(preset_id, message_id)
+        if cancel_ev is None:
+            return
         history = self._codex_histories.setdefault(preset_id, [])
         raw_model = split_engine(model)[1]
 
@@ -1257,6 +1317,7 @@ class AgyBridge:
                 def _remember(answer: str) -> None:
                     history.append(("user", text))
                     history.append(("assistant", answer))
+                    _trim_history(history)
 
                 on_delta, on_done, on_error = self._chat_callbacks(preset_id, message_id, _remember)
                 self._run_codex(preset_id, raw_model, prompt, images, cancel_ev, on_delta, on_done, on_error)

@@ -45,6 +45,7 @@ const emit = defineEmits<{
   (e: 'regenerate', messageId: string): void
   (e: 'edit', messageId: string): void
   (e: 'open-url', url: string): void
+  (e: 'stop'): void
 }>()
 
 const copiedKey = ref<string | null>(null)
@@ -80,6 +81,34 @@ onUnmounted(() => window.clearInterval(tickTimer))
 const waitSeconds = computed(() =>
   Math.max(0, (now.value - props.message.timestamp) / 1000).toFixed(1)
 )
+
+// No new output for a minute: say so and offer 停止 (the host aborts at 5 minutes).
+const STALL_AFTER_MS = 60_000
+const lastChangeAt = ref(Date.now())
+const stallNow = ref(Date.now())
+let stallTimer: number | undefined
+watch(
+  () => props.message.content,
+  () => (lastChangeAt.value = Date.now())
+)
+watch(
+  () => props.message.role === 'assistant' && !!props.message.streaming,
+  (on) => {
+    window.clearInterval(stallTimer)
+    stallTimer = undefined
+    if (on) {
+      lastChangeAt.value = Date.now()
+      stallTimer = window.setInterval(() => (stallNow.value = Date.now()), 1000)
+    }
+  },
+  { immediate: true }
+)
+onUnmounted(() => window.clearInterval(stallTimer))
+const stalledSeconds = computed(() => {
+  if (!props.message.streaming) return 0
+  const idle = stallNow.value - lastChangeAt.value
+  return idle >= STALL_AFTER_MS ? Math.floor(idle / 1000) : 0
+})
 
 const isTranslatePreset = computed(() => props.presetId === 'translate')
 
@@ -504,6 +533,10 @@ function handleMarkdownClick(event: MouseEvent) {
               <span class="wait-secs">{{ waitSeconds }}s</span>
             </div>
             <span v-else-if="message.streaming" class="stream-cursor" />
+            <div v-if="stalledSeconds" class="stall-bar" role="status">
+              <span>已 {{ stalledSeconds }} 秒沒有新內容</span>
+              <button type="button" class="act-btn ghost" @click="emit('stop')">停止</button>
+            </div>
           </template>
         </div>
       </div>
@@ -926,6 +959,16 @@ function handleMarkdownClick(event: MouseEvent) {
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   opacity: 0.85;
+}
+
+.stall-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--warning);
+  white-space: nowrap;
 }
 
 .thinking-bar {

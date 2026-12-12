@@ -1464,6 +1464,7 @@ onUnmounted(() => {
           @regenerate="handleRegenerate"
           @edit="handleEditMessage"
           @open-url="openMarkdownLink"
+          @stop="handleStop"
         />
       </div>
 
