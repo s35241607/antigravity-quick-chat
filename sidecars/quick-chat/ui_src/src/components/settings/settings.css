@@ -1220,6 +1220,26 @@
   color: var(--danger);
 }
 
+.qc-settings .history-row {
+  margin-top: 10px;
+}
+
+.qc-settings .history-clear-btn {
+  height: 32px;
+  align-self: flex-start;
+}
+
+.qc-settings .history-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.qc-settings .history-clear-btn.armed {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 .qc-settings .ext-row.untrusted {
   border-color: color-mix(in srgb, var(--warning) 45%, transparent);
 }

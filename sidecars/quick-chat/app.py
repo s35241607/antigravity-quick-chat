@@ -26,6 +26,7 @@ from agy_bridge import (
     find_agy_executable,
 )
 from engines import ENGINE_AGY, ENGINE_GEMINI_API, engine_icons, engine_of, engine_quotas, extra_models
+import history
 from hotkey import (
     MultiHotkeyManager,
     ShowSignalListener,
@@ -117,6 +118,13 @@ def create_tray_image() -> Image.Image:
     return img
 
 
+
+def _safe_purge_history(days: int) -> None:
+    try:
+        history.purge_older_than(days)
+    except Exception:
+        log.exception("history purge failed")
+
 class JsApi:
     """Clean facade exposed to window.pywebview.api."""
 
@@ -141,6 +149,36 @@ class JsApi:
 
     def clear_session(self, preset_id: str) -> dict[str, Any]:
         return self._app.clear_session(preset_id)
+
+    def append_history(self, record: dict[str, Any]) -> bool:
+        if not self._app.settings.get("saveHistory", True) or not isinstance(record, dict):
+            return False
+        try:
+            return history.append(record)
+        except Exception:
+            log.exception("history append failed")
+            return False
+
+    def search_history(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        try:
+            return history.search(str(query or ""), int(limit or 50))
+        except Exception:
+            log.exception("history search failed")
+            return []
+
+    def get_conversation(self, conv: str) -> list[dict[str, Any]]:
+        try:
+            return history.get_conversation(str(conv or ""))
+        except Exception:
+            log.exception("history read failed")
+            return []
+
+    def delete_history(self, conv: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "removed": history.delete(str(conv or ""))}
+        except Exception as exc:
+            log.exception("history delete failed")
+            return {"ok": False, "error": str(exc)}
 
     def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
         self._app.prewarm_preset(preset_id, model_override)
@@ -1470,6 +1508,10 @@ class QuickChatApp:
             )
             self.hotkeys.start()
             log.info("hotkey statuses: %s", self.hotkeys.statuses)
+            days = int(self.settings.get("historyRetentionDays", 30))
+            threading.Thread(
+                target=lambda: _safe_purge_history(days), daemon=True, name="HistoryPurge"
+            ).start()
             # Load the UI Automation assemblies once (~1s cold) so the selection probe stays
             # within its short timeout on the first hotkey press. Must run only after
             # pywebview has initialised pythonnet: importing `clr` concurrently with

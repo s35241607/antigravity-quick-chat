@@ -8,6 +8,7 @@ import {
   Eraser,
   ExternalLink,
   Globe,
+  History,
   FileAudio,
   FileCode2,
   FileText,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-vue-next'
 import MessageBubble from './components/MessageBubble.vue'
 import ThemeSkinCard from './components/ThemeSkinCard.vue'
+import HistoryPanel from './components/HistoryPanel.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
@@ -76,6 +78,11 @@ const messagesByPreset = reactive<Record<string, ChatMessage[]>>({})
 const streamingByPreset = reactive<Record<string, boolean>>({})
 const warmStateByPreset = reactive<Record<string, 'idle' | 'warming' | 'warm'>>({})
 const modelOverrideByPreset = reactive<Record<string, string>>({})
+// Saved-history conversation id per preset; a new one after 清空對話.
+const conversationIdByPreset = reactive<Record<string, string>>({})
+function newConversationId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
 const historyByPreset = reactive<Record<string, string[]>>({})
 const historyCursorByPreset = reactive<Record<string, number>>({})
 
@@ -98,6 +105,8 @@ const isMultiline = ref(false)
 const showSettings = ref(false)
 const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
 const showSkinMenu = ref(false)
+const showHistory = ref(false)
+const historyPanelRef = ref<InstanceType<typeof HistoryPanel> | null>(null)
 const pendingSelection = ref('')
 const hasPrevWindow = ref(true)
 const hotkeyError = ref<string | null>(null)
@@ -164,6 +173,7 @@ watch(showSettings, (open) => {
   if (open) {
     modelSelectRef.value?.close()
     showSkinMenu.value = false
+    showHistory.value = false
   }
 })
 
@@ -331,12 +341,48 @@ async function handleClear() {
   messagesByPreset[pid] = []
   streamingByPreset[pid] = false
   warmStateByPreset[pid] = 'idle'
+  delete conversationIdByPreset[pid]
   inputText.value = ''
   pendingImages.value = []
   resizeTextarea()
   await callApi('clear_session', pid)
   showToast(`已清空「${activePreset.value.name}」`)
   focusInput()
+}
+
+function saveTurnToHistory(pid: string, reply: ChatMessage) {
+  if (!settings.value.saveHistory || !reply.content.trim()) return
+  const list = messagesByPreset[pid] || []
+  const idx = list.findIndex((m) => m.id === reply.id)
+  const user = idx > 0 ? list[idx - 1] : undefined
+  if (!user || user.role !== 'user') return
+  const conv = (conversationIdByPreset[pid] ||= newConversationId())
+  const preset = settings.value.presets.find((p) => p.id === pid)
+  void callApi('append_history', {
+    conv,
+    preset: pid,
+    presetName: preset?.name || pid,
+    model: modelOverrideByPreset[pid] || preset?.model || settings.value.defaultModel,
+    ts: Date.now(),
+    user: user.content,
+    assistant: reply.content,
+    attachments: user.images?.map((a) => a.name),
+  })
+}
+
+function toggleHistory() {
+  showHistory.value = !showHistory.value
+  showSkinMenu.value = false
+  modelSelectRef.value?.close()
+}
+
+function useHistoryText(text: string) {
+  showHistory.value = false
+  inputText.value = text
+  void nextTick(() => {
+    resizeTextarea()
+    focusInput()
+  })
 }
 
 function openMarkdownLink(url: string) {
@@ -648,6 +694,7 @@ function handleStreamEvent(payload: StreamEventPayload) {
     streamingByPreset[pid] = false
     warmStateByPreset[pid] = 'warm'
     scrollToBottom()
+    saveTurnToHistory(pid, target)
 
     if (quotaAgeMs() > 120000) {
       handleRefreshQuota()
@@ -979,6 +1026,11 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     } else if (showSkinMenu.value) {
       showSkinMenu.value = false
       focusInput()
+    } else if (showHistory.value) {
+      if (!historyPanelRef.value?.handleEscape()) {
+        showHistory.value = false
+        focusInput()
+      }
     } else if (showSettings.value) {
       handleCloseSettings()
     } else if (pendingSelection.value) {
@@ -1110,6 +1162,7 @@ function handleGlobalWheel(e: WheelEvent) {
 
 function handleWindowClick() {
   if (showSkinMenu.value) showSkinMenu.value = false
+  if (showHistory.value) showHistory.value = false
 }
 
 async function initBridge() {
@@ -1298,7 +1351,7 @@ onUnmounted(() => {
             class="icon-btn"
             :class="{ pinned: showSkinMenu }"
             :title="`切換風格主題（目前：${activeSkin.name}）`"
-            @click="showSkinMenu = !showSkinMenu; modelSelectRef?.close()"
+            @click="showSkinMenu = !showSkinMenu; showHistory = false; modelSelectRef?.close()"
           >
             <Palette :size="14" />
           </button>
@@ -1333,6 +1386,27 @@ onUnmounted(() => {
                 />
               </div>
             </div>
+          </transition>
+        </div>
+
+        <div class="popover-anchor" @click.stop>
+          <button
+            type="button"
+            class="icon-btn"
+            :class="{ pinned: showHistory }"
+            title="對話紀錄（搜尋過去的問答）"
+            @click="toggleHistory"
+          >
+            <History :size="14" />
+          </button>
+          <transition name="pop">
+            <HistoryPanel
+              v-if="showHistory"
+              ref="historyPanelRef"
+              @use-text="useHistoryText"
+              @copy="(t: string) => { void handleCopy(t); showToast('已複製回覆') }"
+              @open-url="openMarkdownLink"
+            />
           </transition>
         </div>
 

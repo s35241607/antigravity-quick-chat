@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import {
+  History,
   KeyRound,
   Keyboard,
   Zap,
@@ -8,6 +10,7 @@ import CustomSelect, { type SelectOption } from '../CustomSelect.vue'
 import HotkeyRecorder from '../HotkeyRecorder.vue'
 import ModelSelect from '../ModelSelect.vue'
 import { useSettingsContext } from './context'
+import { callApi } from '../../utils/bridge'
 
 const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota, hotkeyError, translateHotkeyError } = useSettingsContext()
 
@@ -21,6 +24,32 @@ function keyPlaceholder(key: SecretKey, unsetHint: string): string {
 function toggleClear(key: SecretKey) {
   draft.value[`${key}Clear`] = !draft.value[`${key}Clear`]
   if (draft.value[`${key}Clear`]) draft.value[key] = ''
+}
+
+const retentionOptions: SelectOption[] = [
+  { value: 7, label: '7 天' },
+  { value: 30, label: '30 天（推薦）' },
+  { value: 90, label: '90 天' },
+  { value: 365, label: '1 年' },
+  { value: 0, label: '永久保留' },
+]
+
+// Deleting every saved conversation is irreversible: the first click arms, the second deletes.
+const clearArmed = ref(false)
+const clearNote = ref('')
+let disarmTimer: number | undefined
+async function clearAllHistory() {
+  if (!clearArmed.value) {
+    clearArmed.value = true
+    clearNote.value = ''
+    window.clearTimeout(disarmTimer)
+    disarmTimer = window.setTimeout(() => (clearArmed.value = false), 4000)
+    return
+  }
+  window.clearTimeout(disarmTimer)
+  clearArmed.value = false
+  const res = await callApi('delete_history', 'all')
+  if (res?.ok) clearNote.value = `已刪除 ${res.removed ?? 0} 筆紀錄`
 }
 
 const idleOptions: SelectOption[] = [
@@ -154,6 +183,37 @@ const idleOptions: SelectOption[] = [
           <button type="button" class="switch" :class="{ on: draft.autoCleanConversations }" role="switch" :aria-checked="draft.autoCleanConversations">
             <span class="switch-thumb" />
           </button>
+        </div>
+
+        <div class="toggle-row" @click="draft.saveHistory = !draft.saveHistory">
+          <div>
+            <div class="toggle-title">保存對話紀錄（可在標題列「歷史」搜尋）</div>
+            <div class="toggle-desc">只存在本機資料夾的 history，不含附件內容；關閉後不再新增</div>
+          </div>
+          <button type="button" class="switch" :class="{ on: draft.saveHistory }" role="switch" :aria-checked="draft.saveHistory">
+            <span class="switch-thumb" />
+          </button>
+        </div>
+      </div>
+
+      <div class="two-col history-row">
+        <div class="field">
+          <span class="label-inline">
+            <History :size="12" />
+            對話紀錄保留期間
+          </span>
+          <CustomSelect
+            :model-value="draft.historyRetentionDays"
+            :options="retentionOptions"
+            @update:model-value="(v) => (draft.historyRetentionDays = Number(v))"
+          />
+        </div>
+        <div class="field">
+          <span>清除紀錄</span>
+          <button type="button" class="btn-secondary api-clear-btn history-clear-btn" :class="{ armed: clearArmed }" @click="clearAllHistory">
+            {{ clearArmed ? '再按一次確認刪除全部' : '清除全部對話紀錄' }}
+          </button>
+          <small v-if="clearNote" class="history-note">{{ clearNote }}</small>
         </div>
       </div>
 

@@ -14,6 +14,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideAfterCopy: false,
   autoSpeakWord: true,
   idleReclaimMinutes: 30,
+  saveHistory: true,
+  historyRetentionDays: 30,
   launchAtLogin: false,
   defaultModel: 'gemini-4-hydrogen-low',
   autoCleanConversations: true,

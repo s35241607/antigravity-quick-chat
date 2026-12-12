@@ -205,6 +205,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hideAfterCopy": False,
     "autoSpeakWord": True,
     "idleReclaimMinutes": 30,
+    "saveHistory": True,
+    "historyRetentionDays": 30,
     "launchAtLogin": False,
     "defaultModel": "gemini-4-hydrogen-low",
     "autoCleanConversations": True,
@@ -485,6 +487,11 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         settings["idleReclaimMinutes"] = max(0, int(settings.get("idleReclaimMinutes", 30)))
     except (TypeError, ValueError):
         settings["idleReclaimMinutes"] = 30
+    settings["saveHistory"] = bool(settings.get("saveHistory", True))
+    try:
+        settings["historyRetentionDays"] = min(3650, max(0, int(settings.get("historyRetentionDays", 30))))
+    except (TypeError, ValueError):
+        settings["historyRetentionDays"] = 30
     if "webShortcuts" in settings:
         settings["webShortcuts"] = _sanitize_web_shortcuts(settings.get("webShortcuts"))
     if "selectionActions" in settings:

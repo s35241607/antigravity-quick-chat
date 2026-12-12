@@ -318,6 +318,31 @@ export interface InstantSuggestion {
   swatch?: string
 }
 
+/** One finished turn as saved in <data>/history (attachments: file names only). */
+export interface HistoryRecord {
+  conv: string
+  preset: string
+  presetName: string
+  model: string
+  ts: number
+  user: string
+  assistant: string
+  attachments?: string[]
+}
+
+export type HistoryTurn = HistoryRecord
+
+/** search_history result: one row per conversation, its latest matching turn. */
+export interface HistoryRow {
+  conv: string
+  preset: string
+  presetName: string
+  model: string
+  ts: number
+  title: string
+  snippet: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -375,6 +400,9 @@ export interface AppSettings {
   hideAfterCopy: boolean
   autoSpeakWord: boolean
   idleReclaimMinutes: number
+  saveHistory: boolean
+  /** Days to keep saved conversations; 0 keeps them forever. */
+  historyRetentionDays: number
   launchAtLogin: boolean
   defaultModel: string
   autoCleanConversations: boolean
@@ -443,6 +471,10 @@ export interface PyWebViewApi {
   ) => Promise<{ ok: boolean; error?: string }>
   stop_generation: (presetId: string) => Promise<{ ok: boolean }>
   clear_session: (presetId: string) => Promise<{ ok: boolean }>
+  append_history: (record: HistoryRecord) => Promise<boolean>
+  search_history: (query: string, limit?: number) => Promise<HistoryRow[]>
+  get_conversation: (conv: string) => Promise<HistoryTurn[]>
+  delete_history: (conv: string) => Promise<{ ok: boolean; removed?: number; error?: string }>
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
   save_settings: (settings: AppSettings) => Promise<{
     ok: boolean
