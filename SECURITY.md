@@ -2,15 +2,17 @@
 
 ## Security Model
 
-**Antigravity Quick Chat** is designed as a local-first Windows desktop utility that operates strictly through official, documented interfaces:
+**Flit** (formerly Antigravity Quick Chat) is a local-first Windows desktop utility. It talks to AI engines only through their official, documented interfaces and keeps your data on this machine:
 
 1. **Zero Listening Network Ports**
-   - The UI is bundled into a single static HTML file (`ui/index.html`) and loaded directly inside Windows Edge WebView2 via `pywebview`.
+   - The UI is bundled into a single static HTML file (`app/ui/index.html`) and loaded directly inside Windows Edge WebView2 via `pywebview`.
    - No local HTTP server or TCP port is opened on `localhost` or any network interface.
 
-2. **Sanctioned Antigravity CLI Integration**
-   - Uses Google Antigravity's official headless streaming mode (`agy --input-format stream-json --output-format stream-json`) and `agy usage --json`.
-   - Does not inspect internal memory, extract cookies/tokens, or call undocumented RPC endpoints.
+2. **Official Engine Interfaces Only**
+   - Antigravity: the `agy` CLI's headless streaming mode (`agy --input-format stream-json --output-format stream-json`) and `agy usage --json`.
+   - Claude Code: `claude -p` with stream-json; Codex: `codex exec --json --ephemeral`.
+   - Claude API and Gemini API: the official HTTPS APIs with your own key.
+   - Flit does not inspect another program's memory, extract cookies or tokens, or call undocumented endpoints. Every engine process is started without a console window and never through a shell.
 
 3. **Markdown XSS Hardening**
    - Raw HTML blocks and inline HTML returned inside LLM responses are escaped (`html` and `image` renderers hardened in `src/utils/markdown.ts`), preventing untrusted translated text from executing JavaScript inside the WebView2 bridge.
@@ -19,12 +21,11 @@
    - A Content-Security-Policy in the page blocks external scripts, frames, forms and plugins.
 
 4. **API Key Handling (Optional)**
-   - By default, no API key is required (uses your signed-in Antigravity CLI quota).
-   - Gemini and Anthropic API keys are stored in your local runtime data directory
-     (`%USERPROFILE%\.gemini\antigravity\sidecar_data\quick-chat\quick-chat\data\settings.json`)
-     encrypted with Windows DPAPI (current user scope, `dpapi:` prefix). Only your Windows account on this
-     machine can decrypt them; a plaintext key from an older version is encrypted on the next save.
-   - Keys are never sent to the WebView UI: Settings only learns whether a key is set.
+   - No API key is required when you use a signed-in CLI (Antigravity, Claude Code or Codex).
+   - Gemini and Anthropic API keys are stored in `%LOCALAPPDATA%\Flit\settings.json`, encrypted with Windows
+     DPAPI (current user scope, `dpapi:` prefix). Only your Windows account on this machine can decrypt them;
+     a plaintext key from an older version is encrypted on the next save.
+   - Keys are never sent to the WebView UI (Settings only learns whether a key is set) and never written to a log.
    - The Gemini key is sent in the `x-goog-api-key` header, never in a URL.
    - Never commit `settings.json` or any personal logs to version control.
 
@@ -35,21 +36,33 @@
 
 6. **External Plugins**
    - Python plugins in the `plugins` folder run in a separate `python -I` process with a timeout, and only
-     after you trust the file in Settings → 工具與擴充. Trust is tied to the file's SHA-256: editing the
-     file requires trusting it again. A trusted plugin still runs with your full user rights; it is not
-     sandboxed.
+     after you trust the file in Settings → 斜線工具與擴充. Trust is tied to the file's SHA-256: editing the
+     file requires trusting it again. An untrusted file is never imported, not even to read its name.
+     A trusted plugin still runs with your full user rights; it is not sandboxed.
 
 7. **Conversation History**
    - When 保存對話紀錄 is on (default), each finished question/answer is appended to
-     `...\quick-chat\data\history\YYYY-MM.jsonl` on this machine only. Attachments are recorded by file
+     `%LOCALAPPDATA%\Flit\history\YYYY-MM.jsonl` on this machine only. Attachments are recorded by file
      name, never by content. Turns older than the retention period (default 30 days) are deleted at
      startup and every few hours, and the folder is capped at 100 MB (oldest turns go first, also with
      永久保留). Settings can turn recording off or delete everything.
-   - The app log rotates at 1 MB with 2 backups (about 3 MB at most).
+   - The app log (`flit.log`) rotates at 1 MB with 2 backups; `launcher.log` at 200 KB with 1 backup.
 
-8. **Temporary Data Hygiene**
+8. **Window Switcher (Alt+W)**
+   - Window titles are read only when the switcher opens, shown in the Flit window, and never logged or
+     written to disk. Usage statistics (`switcher_stats.json`) keep executable names only.
+   - Switching, pasting into or moving a window acts only on a window from the last list that still exists;
+     Flit never retries with elevated rights when Windows blocks it (for example, an administrator window).
+
+9. **Temporary Data Hygiene**
    - Pasted screenshots are saved to a local scratch folder and automatically removed on `/clear` or shutdown.
    - Temporary `agy` CLI sessions are automatically cleaned with `agy conversations clean --yes <id>` when cleared or reclaimed after idle timeout.
+
+10. **Installation**
+    - `install.ps1` needs no administrator rights. It writes only under your user profile: the program
+      (`%LOCALAPPDATA%\Programs\Flit`), your data (`%LOCALAPPDATA%\Flit`), a Start Menu shortcut and, unless
+      `-NoAutoStart` is given, a script in your Startup folder. `uninstall.ps1` removes all of these and keeps
+      your data unless you pass `-RemoveData`.
 
 ## Reporting a Vulnerability
 

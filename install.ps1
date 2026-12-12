@@ -1,59 +1,193 @@
 ﻿<#
 .SYNOPSIS
-  一鍵安裝 Antigravity Quick Chat Plugin 到目前的 Windows 電腦。
+  安裝或更新 Flit：隨叫隨到的 Windows 桌面 AI 小窗。
+
 .DESCRIPTION
-  若從外部資料夾執行，會先同步檔案到 %USERPROFILE%\.gemini\config\plugins\quick-chat，
-  再使用 uv 建立 Python 3.12 虛擬環境並安裝依賴（免安裝 Node.js / pnpm）。
+  1. 把 app\ 複製到 %LOCALAPPDATA%\Programs\Flit\app（更新時保留 Python 環境）
+  2. 用 uv 建立 Python 3.12 環境並安裝 requirements.txt（不需要 Node.js / pnpm）
+  3. 從舊版「Antigravity Quick Chat」外掛搬移設定、歷史紀錄與擴充外掛到 %LOCALAPPDATA%\Flit
+  4. 移除舊外掛（%USERPROFILE%\.gemini\config\plugins\quick-chat）與它的開機啟動項目
+  5. 建立開始選單捷徑、開啟開機自動啟動，然後啟動 Flit
+
+  不需要系統管理員權限：程式與資料都裝在目前使用者底下。
+
+.PARAMETER NoAutoStart
+  不要開機自動啟動（之後可在 設定 → 熱鍵與效能 開啟）。
+
+.PARAMETER NoLaunch
+  安裝完不要立即啟動 Flit。
+
+.PARAMETER KeepOldPlugin
+  保留舊的 Antigravity 外掛。兩個版本會同時搶 Alt+Space 等熱鍵，除非你已在 Antigravity 停用它。
+
+.PARAMETER InstallDir
+  安裝位置，預設 %LOCALAPPDATA%\Programs\Flit。
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\install.ps1
 #>
+[CmdletBinding()]
 param(
-  [switch]$LaunchNow
+    [switch]$NoAutoStart,
+    [switch]$NoLaunch,
+    [switch]$KeepOldPlugin,
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Flit')
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$Source = Join-Path $PSScriptRoot 'app'
+$AppDir = Join-Path $InstallDir 'app'
+$Python = Join-Path $AppDir '.venv\Scripts\python.exe'
+$PythonW = Join-Path $AppDir '.venv\Scripts\pythonw.exe'
+$Launcher = Join-Path $AppDir 'launcher.py'
+$OldPlugin = Join-Path $env:USERPROFILE '.gemini\config\plugins\quick-chat'
+$LegacySettings = Join-Path $env:USERPROFILE '.gemini\antigravity\sidecar_data\quick-chat\quick-chat\data\settings.json'
+$DataDir = Join-Path $env:LOCALAPPDATA 'Flit'
+$Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Flit.lnk'
 
-$SourceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$TargetRoot = Join-Path $env:USERPROFILE ".gemini\config\plugins\quick-chat"
+function Write-Step([string]$text) { Write-Host "`n> $text" -ForegroundColor Cyan }
 
-Write-Host "=== Antigravity Quick Chat Installer ===" -ForegroundColor Cyan
+function Stop-FlitProcesses([string]$root) {
+    # Python processes started from $root: their executable is in its venv, or their
+    # command line names a script in it. uv's venv pythonw.exe is a small trampoline
+    # that starts the real interpreter as a child, so children are stopped too.
+    # Launchers go first, so none of them restarts the app in between.
+    $all = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'")
+    $hit = @($all | Where-Object {
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
+        ($_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    })
+    $ids = @($hit | ForEach-Object { $_.ProcessId })
+    $hit += @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and ($ids -notcontains $_.ProcessId) })
+    $ordered = @($hit | Sort-Object { if ($_.CommandLine -like '*launcher.py*') { 0 } else { 1 } })
+    foreach ($p in $ordered) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    return $ordered.Count
+}
 
-# 1. Check uv
+function Invoke-AppPython([string[]]$arguments) {
+    Push-Location $AppDir
+    try {
+        $out = & $Python @arguments
+        if ($LASTEXITCODE -ne 0) { throw "python $($arguments -join ' ') 失敗（exit code $LASTEXITCODE）" }
+        return $out
+    } finally {
+        Pop-Location
+    }
+}
+
+Write-Host '=== Flit 安裝程式 ===' -ForegroundColor Cyan
+if (-not (Test-Path (Join-Path $Source 'launcher.py'))) {
+    throw "找不到 $Source\launcher.py：請在 Flit 專案的根目錄執行 install.ps1。"
+}
+
+Write-Step '檢查 uv'
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-  Write-Error "找不到 uv，請先安裝：powershell -ExecutionPolicy ByPass -c `"irm https://astral.sh/uv/install.ps1 | iex`""
+    throw '找不到 uv。請先安裝：powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"，再重新開啟終端機。'
 }
 
-# 2. Check agy
-if (-not (Get-Command agy -ErrorAction SilentlyContinue)) {
-  Write-Warning "尚未偵測到 agy CLI，請確認已安裝 Antigravity CLI 並完成一次登入。"
-} else {
-  $ver = (agy --version 2>&1)
-  Write-Host "已偵測到 agy CLI: $ver" -ForegroundColor Green
-}
+Write-Step '停止執行中的 Flit'
+$stopped = Stop-FlitProcesses $InstallDir
+Write-Host "  已停止 $stopped 個程序"
+Start-Sleep -Milliseconds 300
 
-# 3. Copy plugin files if running outside target plugin folder
-if ((Resolve-Path $SourceRoot).Path -ne $TargetRoot) {
-  Write-Host "複製 Plugin 到 $TargetRoot ..." -ForegroundColor Yellow
-  New-Item -ItemType Directory -Force -Path $TargetRoot | Out-Null
-  robocopy $SourceRoot $TargetRoot /E /XD .venv node_modules __pycache__ .git /XF *.log *.tmp | Out-Null
-  if ($LASTEXITCODE -ge 8) {
-    Write-Error "複製檔案失敗 (robocopy exit code: $LASTEXITCODE)"
-  }
-}
+Write-Step "複製程式到 $AppDir"
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+# /MIR removes files the new version no longer has; excluded folders (.venv) are kept.
+& robocopy $Source $AppDir /MIR /NFL /NDL /NJH /NJS /NP `
+    /XD .venv ui_src tests __pycache__ node_modules .pytest_cache `
+    /XF *.log *.tmp *.pyc | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "複製檔案失敗（robocopy exit code $LASTEXITCODE）" }
+Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $PSScriptRoot 'LICENSE') $InstallDir -Force
 
-# 4. Create Python venv & install dependencies
-$SidecarDir = Join-Path $TargetRoot "sidecars\quick-chat"
-Push-Location $SidecarDir
+Write-Step '建立 Python 3.12 環境並安裝套件'
+Push-Location $AppDir
 try {
-  Write-Host "建立 Python 虛擬環境並安裝依賴..." -ForegroundColor Yellow
-  uv venv .venv --python 3.12
-  uv pip install --python .venv\Scripts\python.exe pywebview pystray pillow edge-tts anthropic
+    if (-not (Test-Path $Python)) {
+        uv venv .venv --python 3.12 --quiet
+        if ($LASTEXITCODE -ne 0) { throw 'uv venv 失敗' }
+    }
+    uv pip install --python $Python --quiet -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw '安裝 Python 套件失敗' }
 } finally {
-  Pop-Location
+    Pop-Location
 }
 
-Write-Host "`n安裝完成！" -ForegroundColor Green
-Write-Host "1. 開啟 Antigravity App 即會自動常駐啟動（預設熱鍵：Alt+Space / 反白快選動作：Alt+E）。"
-Write-Host "2. 或直接執行 $SidecarDir\launch.cmd 立即開啟視窗。"
-
-if ($LaunchNow) {
-  Start-Process -FilePath "$SidecarDir\.venv\Scripts\pythonw.exe" -ArgumentList "app.py --show" -WorkingDirectory $SidecarDir
+Write-Step '搬移舊版 Antigravity Quick Chat 的設定與歷史紀錄'
+$moved = (Invoke-AppPython @('install_support.py', 'migrate')) -join ' '
+switch -Wildcard ($moved) {
+    'copied' { Write-Host "  已複製到 $DataDir（舊資料夾原地保留）" -ForegroundColor Green }
+    'none' { Write-Host '  沒有舊版資料，略過' }
+    'present' { Write-Host "  $DataDir 已有設定，不覆蓋" }
+    default { Write-Warning "  $moved" }
 }
+$migrated = (-not (Test-Path $LegacySettings)) -or (Test-Path (Join-Path $DataDir 'settings.json'))
+
+if (Test-Path $OldPlugin) {
+    if ($KeepOldPlugin) {
+        Write-Warning "保留舊外掛 $OldPlugin：請到 Antigravity 停用它，否則兩個版本會搶熱鍵。"
+    } elseif (-not $migrated) {
+        Write-Warning "設定還沒搬到 $DataDir，先保留舊外掛。確認後可重新執行安裝。"
+    } else {
+        Write-Step '移除舊的 Antigravity 外掛'
+        # Antigravity restarts a stopped sidecar within milliseconds. Take away what it
+        # starts first: a running executable can be renamed, and without its manifests
+        # and interpreters the plugin cannot come back. Then stop it and delete the folder.
+        $side = Join-Path $OldPlugin 'sidecars\quick-chat'
+        foreach ($f in "$side\.venv\Scripts\pythonw.exe", "$side\.venv\Scripts\python.exe", "$side\sidecar.json", "$OldPlugin\plugin.json") {
+            if (Test-Path $f) { Rename-Item $f -NewName ((Split-Path $f -Leaf) + '.disabled') -ErrorAction SilentlyContinue }
+        }
+        for ($i = 0; $i -lt 6 -and (Test-Path $OldPlugin); $i++) {
+            [void](Stop-FlitProcesses $OldPlugin)
+            Start-Sleep -Milliseconds 500
+            # Antigravity may hold a folder open (renaming it fails), while deleting the
+            # files inside, and then the emptied folders, still works.
+            Get-ChildItem $OldPlugin -Force -ErrorAction SilentlyContinue |
+                ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+            Remove-Item $OldPlugin -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path $OldPlugin) {
+            $left = @(Get-ChildItem $OldPlugin -Recurse -Force -File -ErrorAction SilentlyContinue).Count
+            if ($left -eq 0) { Write-Host "  已停用並清空；剩下的空資料夾在 Antigravity 重新啟動後可刪除：$OldPlugin" }
+            else { Write-Warning "無法完全移除 $OldPlugin（$left 個檔案仍在使用中）：請關閉 Antigravity 後重新執行安裝。" }
+        } else {
+            Write-Host '  已移除' -ForegroundColor Green
+        }
+    }
+}
+
+Write-Step '建立開始選單捷徑'
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut($Shortcut)
+$lnk.TargetPath = $PythonW
+$lnk.Arguments = "`"$Launcher`" --show"
+$lnk.WorkingDirectory = $AppDir
+$lnk.IconLocation = (Join-Path $AppDir 'assets\app.ico') + ',0'
+$lnk.Description = 'Flit：隨叫隨到的桌面 AI 小窗'
+$lnk.Save()
+Write-Host "  $Shortcut"
+
+Write-Step '開機自動啟動'
+$state = (Invoke-AppPython @('install_support.py', 'autostart', $(if ($NoAutoStart) { 'off' } else { 'on' }))) -join ''
+Write-Host $(if ($state -eq 'on') { '  已開啟（可在 設定 → 熱鍵與效能 關閉）' } else { '  未開啟' })
+
+Write-Step '偵測 AI 引擎'
+$engines = @(Invoke-AppPython @('install_support.py', 'engines'))
+foreach ($line in $engines) {
+    if ($line -like '+ *') { Write-Host "  [v] $($line.Substring(2))" -ForegroundColor Green }
+    elseif ($line -like '- *') { Write-Host "  [ ] $($line.Substring(2))（未安裝）" -ForegroundColor DarkGray }
+}
+if ($engines -contains 'none') {
+    Write-Warning '還沒有可用的 AI 引擎：安裝 Antigravity CLI（agy）、Claude Code 或 Codex 其中之一，或在 Flit 設定填入 Gemini / Claude API Key。'
+}
+
+if (-not $NoLaunch) {
+    Start-Process -FilePath $PythonW -ArgumentList "`"$Launcher`" --show" -WorkingDirectory $AppDir
+}
+
+Write-Host "`nFlit 安裝完成！" -ForegroundColor Green
+Write-Host '  Alt+Space  喚出 / 隱藏'
+Write-Host '  Alt+E      反白文字後叫出動作列（翻譯、潤飾…）'
+Write-Host '  Alt+W      切換視窗'
+Write-Host "  程式：$InstallDir"
+Write-Host "  資料：$DataDir"
+Write-Host "  移除：powershell -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""

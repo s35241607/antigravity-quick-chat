@@ -1,0 +1,1875 @@
+from __future__ import annotations
+
+import json
+import logging
+import logging.handlers
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+import pystray
+import webview
+from PIL import Image, ImageDraw
+
+from brand import APP_VERSION
+from agy_bridge import (
+    FALLBACK_MODELS,
+    AgyBridge,
+    fetch_available_models,
+    fetch_model_quota,
+    update_agy_async,
+    find_agy_executable,
+)
+from engines import (
+    ENGINE_AGY,
+    ENGINE_GEMINI_API,
+    engine_icons,
+    engine_of,
+    engine_quotas,
+    extra_models,
+    fallback_model,
+)
+import history
+from hotkey import (
+    MultiHotkeyManager,
+    ShowSignalListener,
+    SingleInstanceLock,
+    activate_window,
+    apply_window_chrome,
+    capture_selected_text,
+    collapse_selection_to_end,
+    copy_to_clipboard,
+    probe_focused_text,
+    force_foreground,
+    describe_window,
+    get_cursor_point,
+    get_foreground_info,
+    get_idle_ms,
+    get_root_owner,
+    get_screen_center,
+    get_selection_anchor,
+    get_startup_enabled,
+    glass_supported,
+    has_win32_caret,
+    move_window_to_active_monitor,
+    paste_text_to_window,
+    resize_window_centered,
+    set_app_user_model_id,
+    set_glass_backdrop,
+    set_startup_enabled,
+    set_window_icon,
+    set_window_topmost,
+    retire_legacy_startup,
+    signal_existing_instance,
+    get_window_monitor_rects,
+    get_window_rect,
+    interactive_resize_window,
+    load_icon,
+    set_window_rect,
+)
+from plugin_loader import PluginManager
+from selection_tooltip import FloatingSelectionTooltip, resolve_motion, system_reduced_motion
+from storage import (
+    clamp_ui_zoom,
+    get_data_dir,
+    get_plugins_dir,
+    is_light_skin,
+    SECRET_KEYS,
+    load_settings,
+    migrate_legacy_data,
+    save_settings,
+    settings_path,
+)
+from window_switcher import (
+    WindowSwitcher,
+    bring_to_front,
+    input_blocked,
+    monitor_of,
+    move_to_monitor_at,
+    prepare_activation,
+)
+
+# Rotating: the log records every show / hide / blur and used to grow without bound.
+logging.basicConfig(
+    handlers=[
+        logging.handlers.RotatingFileHandler(
+            str(get_data_dir() / "flit.log"),
+            maxBytes=1_000_000,
+            backupCount=2,
+            encoding="utf-8",
+        )
+    ],
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+log = logging.getLogger("flit")
+
+WINDOW_TITLE = "Flit"
+WINDOW_WIDTH = 740
+WINDOW_HEIGHT = 600
+# Form and WebView2 background while the page loads, and whenever glass is off.
+WINDOW_BG = "#0e1117"
+# Minimum unscaled layout CSS dimensions so topbar, ModelPicker, and Settings never break.
+MIN_LAYOUT_WIDTH = 520
+MIN_LAYOUT_HEIGHT = 380
+APP_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = APP_DIR / "assets"
+APP_ICO_PATH = ASSETS_DIR / "app.ico"
+TRAY_PNG_PATH = ASSETS_DIR / "tray.png"
+LAUNCHER_PATH = APP_DIR / "launcher.py"
+
+
+def _pythonw_path() -> Path:
+    """The venv's pythonw.exe (what the Start menu and login entries run)."""
+    venv = APP_DIR / ".venv" / "Scripts" / "pythonw.exe"
+    if venv.exists():
+        return venv
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")
+    return windowless if windowless.exists() else exe
+
+
+class TrayIcon(pystray.Icon):
+    """pystray's icon, but the tray image comes from app.ico at the small-icon size for
+    this DPI. pystray would save its PIL image as an .ico and let Windows scale a
+    32 / 48 px frame down to 16 / 24 px, which blurs the mark."""
+
+    def _assert_icon_handle(self) -> None:
+        if getattr(self, "_icon_handle", None):
+            return
+        handle = load_icon(str(APP_ICO_PATH), small=True) if APP_ICO_PATH.exists() else None
+        if handle:
+            self._icon_handle = handle  # pystray releases it with DestroyIcon
+        else:
+            super()._assert_icon_handle()
+
+
+def create_tray_image() -> Image.Image:
+    if TRAY_PNG_PATH.exists():
+        try:
+            return Image.open(TRAY_PNG_PATH).convert("RGBA")
+        except Exception:
+            pass
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle(
+        (4, 4, 60, 60),
+        radius=16,
+        fill=(24, 30, 48, 255),
+        outline=(108, 140, 255, 255),
+        width=3,
+    )
+    return img
+
+
+
+def _safe_purge_history(days: int, force: bool = True) -> None:
+    try:
+        history.maintain(days, force=force)
+    except Exception:
+        log.exception("history maintenance failed")
+
+class JsApi:
+    """Clean facade exposed to window.pywebview.api."""
+
+    def __init__(self, app: FlitApp) -> None:
+        self._app = app
+
+    def get_initial_state(self) -> dict[str, Any]:
+        return self._app.get_initial_state()
+
+    def send_message(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        model_override: str = "",
+        images: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return self._app.send_message(preset_id, message_id, text, model_override, images)
+
+    def stop_generation(self, preset_id: str) -> dict[str, Any]:
+        return self._app.stop_generation(preset_id)
+
+    def clear_session(self, preset_id: str) -> dict[str, Any]:
+        return self._app.clear_session(preset_id)
+
+    def append_history(self, record: dict[str, Any]) -> bool:
+        if not self._app.settings.get("saveHistory", True) or not isinstance(record, dict):
+            return False
+        try:
+            ok = history.append(record)
+        except Exception:
+            log.exception("history append failed")
+            return False
+        _safe_purge_history(int(self._app.settings.get("historyRetentionDays", 30)), force=False)
+        return ok
+
+    def search_history(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        try:
+            return history.search(str(query or ""), int(limit or 50))
+        except Exception:
+            log.exception("history search failed")
+            return []
+
+    def get_conversation(self, conv: str) -> list[dict[str, Any]]:
+        try:
+            return history.get_conversation(str(conv or ""))
+        except Exception:
+            log.exception("history read failed")
+            return []
+
+    def delete_history(self, conv: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "removed": history.delete(str(conv or ""))}
+        except Exception as exc:
+            log.exception("history delete failed")
+            return {"ok": False, "error": str(exc)}
+
+    def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
+        self._app.prewarm_preset(preset_id, model_override)
+
+    def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
+        return self._app.save_settings(next_settings)
+
+    def hide_window(self) -> None:
+        self._app.hide_window()
+
+    def set_file_dialog_open(self, is_open: bool) -> None:
+        self._app.set_file_dialog_open(is_open)
+
+    def toggle_always_on_top(self, value: bool) -> None:
+        self._app.toggle_always_on_top(value)
+
+    def open_login_terminal(self) -> None:
+        self._app.open_login_terminal()
+
+    def copy_text(self, text: str) -> None:
+        self._app.copy_text(text)
+
+    def open_url(self, url: str) -> dict[str, Any]:
+        return self._app.open_url(url)
+
+    def paste_to_previous(self, text: str) -> dict[str, Any]:
+        return self._app.paste_to_previous(text)
+
+    def list_windows(self) -> dict[str, Any]:
+        return self._app.list_windows()
+
+    def get_window_icons(self, hwnds: list[Any]) -> dict[str, str]:
+        return self._app.get_window_icons(hwnds)
+
+    def switch_window(self, hwnd: Any, mode: str = "") -> dict[str, Any]:
+        return self._app.switch_window(hwnd, mode)
+
+    def paste_to_window(self, hwnd: Any, text: str) -> dict[str, Any]:
+        return self._app.paste_to_window(hwnd, text)
+
+    def reload_plugins(self) -> list[dict[str, Any]]:
+        return self._app.reload_plugins()
+
+    def run_external_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
+        return self._app.run_external_plugin(plugin_id, arg)
+
+    def open_plugins_folder(self) -> dict[str, Any]:
+        return self._app.open_plugins_folder()
+
+    def trust_plugin(self, file_path: str) -> dict[str, Any]:
+        return self._app.trust_plugin(file_path)
+
+    def create_example_plugin(self) -> dict[str, Any]:
+        return self._app.create_example_plugin()
+
+    def synthesize_speech(
+        self, text: str, lang: str = "", slow: bool = False
+    ) -> dict[str, Any]:
+        from tts_engine import synthesize_data_url  # see FlitApp._warm_tts
+
+        return synthesize_data_url(text, lang_hint=lang, slow=slow)
+
+    def refresh_quota(self) -> list[dict[str, Any]]:
+        return self._app.refresh_quota()
+
+    def preview_theme(self, skin_id: str) -> None:
+        self._app.preview_theme(skin_id)
+
+    def set_glass(self, on: Any) -> dict[str, Any]:
+        return self._app.set_glass(on)
+
+    def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
+        self._app.preview_zoom(zoom, scale_window)
+
+    def set_zoom(
+        self, zoom: int, scale_window: bool | None = None, persist: bool = True
+    ) -> dict[str, Any]:
+        return self._app.set_zoom(zoom, scale_window, persist)
+
+    def set_window_mode(self, mode: str) -> dict[str, Any]:
+        return self._app.set_window_mode(mode)
+
+    def toggle_window_mode(self, mode: str) -> dict[str, Any]:
+        return self._app.toggle_window_mode(mode)
+
+    def start_resize(self, edge: str) -> None:
+        self._app.start_resize(edge)
+
+
+class FlitApp:
+    def __init__(self, show_on_start: bool = False) -> None:
+        self.show_on_start = show_on_start
+        fresh = not settings_path().exists()
+        self.settings = load_settings()
+        self.settings["launchAtLogin"] = get_startup_enabled()
+        self._agy_installed = bool(find_agy_executable())
+        if fresh and not self._agy_installed:
+            self._adopt_available_engine()
+        self.models: list[dict[str, str]] = list(FALLBACK_MODELS) if self._agy_installed else []
+        self.quota: list[dict[str, Any]] = []
+        self.window: webview.Window | None = None
+        self.visible: bool = False
+        self.tray: pystray.Icon | None = None
+        self._tts_warming = False
+        self._webview_low_memory = False
+        self._closing = False
+        self._blur_hooked = False
+        # "normal" | "maximized" (monitor work area) | "fullscreen" (whole monitor).
+        # The frameless window has no native maximize, so geometry is managed here.
+        self._window_mode = "normal"
+        self._restore_rect: tuple[int, int, int, int] | None = None
+        self._is_resizing: bool = False
+        self._last_shown_at: float = 0.0
+        self._suppress_blur_until: float = 0.0
+        self._glass_on = False  # acrylic backdrop currently shown (see set_glass)
+        self._prev_hwnd: int = 0
+        # Screen point of the last selection hotkey (caret / focused box / cursor),
+        # so windows opened from the selection flow stay on that monitor.
+        self._selection_anchor_pt: tuple[int, int] | None = None
+        self._auto_selected_text: bool = False
+        # Whether the last selection sits in an editable text box (replace in place)
+        # or in read-only content such as a chat bubble / web page (show result in tooltip).
+        self._selection_in_place: bool = True
+        self._inline_cancel: threading.Event | None = None
+        self._active_preset_id: str = str(self.settings.get("activePresetId") or "")
+        self._model_overrides: dict[str, str] = {}
+        self._lock = threading.Lock()
+        self._toggle_lock = threading.Lock()
+        self._show_lock = threading.Lock()
+        self._selection_lock = threading.Lock()
+        # monotonic deadline while a native file picker is open (0 = none)
+        self._file_dialog_until: float = 0.0
+
+        self.bridge = AgyBridge(emit_event=self._emit_to_js)
+        self.bridge.configure(
+            idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
+            auto_clean=bool(self.settings.get("autoCleanConversations", True)),
+            anthropic_api_key=str(self.settings.get("anthropicApiKey") or ""),
+        )
+        self.switcher = WindowSwitcher(os.getpid(), get_data_dir() / "switcher_stats.json")
+        self.hotkeys = MultiHotkeyManager(
+            bindings=self._hotkey_bindings(),
+            callbacks={
+                "toggle": self.toggle_window,
+                "translate": self.trigger_selection_translate,
+                "switch": self.open_window_switcher,
+            },
+        )
+        self.plugin_manager = PluginManager(
+            get_trusted=lambda: dict(self.settings.get("trustedPlugins") or {}),
+            set_trusted=self._set_trusted_plugins,
+        )
+        self.external_plugins: list[dict[str, Any]] = self.plugin_manager.discover()
+        self.show_signal = ShowSignalListener(on_show=self.show_window)
+        self.selection_tooltip = FloatingSelectionTooltip(
+            get_host_form=lambda: getattr(self.window, "native", None) if self.window else None,
+            on_select_action=self._on_tooltip_select_action,
+            on_custom=self._on_tooltip_custom,
+            on_dismiss=self._on_tooltip_dismiss,
+            on_cancel_busy=self._on_tooltip_cancel_busy,
+            on_copy_result=copy_to_clipboard,
+            on_paste_result=self._paste_tooltip_result,
+            should_ignore_blur=lambda hwnd, pid: self._is_agy_related_window(
+                pid, describe_window(hwnd, pid)
+            ),
+            on_continue_result=self._on_tooltip_continue,
+            # The page's motion level (settings + Windows animation effects + contrast).
+            get_motion=lambda: resolve_motion(
+                self.settings.get("motionLevel"),
+                str(self.settings.get("theme") or ""),
+                system_reduced_motion(),
+            ),
+        )
+
+    def _emit_to_js(self, payload: dict[str, Any]) -> None:
+        if not self.window:
+            return
+        try:
+            serialized = json.dumps(payload, ensure_ascii=True)
+            self.window.evaluate_js(
+                f"window.__flitEvent && window.__flitEvent({serialized});"
+            )
+        except Exception:
+            pass
+
+    def _emit_action_to_js(self, payload: dict[str, Any]) -> None:
+        if not self.window:
+            return
+        try:
+            serialized = json.dumps(payload, ensure_ascii=True)
+            self.window.evaluate_js(
+                f"window.__flitAction && window.__flitAction({serialized});"
+            )
+        except Exception:
+            pass
+
+    def _find_preset(self, preset_id: str) -> dict[str, Any]:
+        for preset in self.settings.get("presets", []):
+            if preset.get("id") == preset_id:
+                return preset
+        presets = self.settings.get("presets", [])
+        return presets[0] if presets else {}
+
+    def _hotkey_bindings(self) -> dict[str, str]:
+        return {
+            "toggle": self.settings.get("hotkey", "Alt+Space"),
+            "translate": self.settings.get("translateHotkey", "Alt+E"),
+            "switch": self.settings.get("switchHotkey", "Alt+W"),
+        }
+
+    def _hotkey_statuses(self) -> dict[str, Any]:
+        """Registration result of each global hotkey, as the UI banner reads it."""
+        out: dict[str, Any] = {}
+        for name, prefix in (("toggle", "hotkey"), ("translate", "translateHotkey"), ("switch", "switchHotkey")):
+            ok, err = self.hotkeys.get_status(name)
+            out[f"{prefix}Active"] = ok
+            out[f"{prefix}Error"] = err
+        return out
+
+    def _public_settings(self) -> dict[str, Any]:
+        """Settings as sent to the WebView: secrets blanked, plus `<key>Set` flags."""
+        public = dict(self.settings)
+        for key in SECRET_KEYS:
+            public[f"{key}Set"] = bool(self.settings.get(key))
+            public[key] = ""
+        return public
+
+    def _adopt_available_engine(self) -> None:
+        """First run without the agy CLI: point the presets that default to agy at an
+        engine this machine has (Claude Code, else Codex). Saved settings are never
+        rewritten later: a missing agy then shows an error that names the way out."""
+        model = fallback_model()
+        if not model:
+            log.info("first run: no agy, Claude Code or Codex found; presets keep their models")
+            return
+        for preset in self.settings.get("presets") or []:
+            if engine_of(str(preset.get("model") or "")) == ENGINE_AGY:
+                preset["model"] = model
+        if engine_of(str(self.settings.get("defaultModel") or "")) == ENGINE_AGY:
+            self.settings["defaultModel"] = model
+        self.settings = save_settings(self.settings)
+        log.info("first run without agy: presets use %s", model)
+
+    def get_initial_state(self) -> dict[str, Any]:
+        return {
+            "settings": self._public_settings(),
+            "models": self.models,
+            "quota": self.quota,
+            "engineIcons": engine_icons(),
+            "externalPlugins": self.external_plugins,
+            "pluginsDir": str(get_plugins_dir()),
+            "glassSupported": glass_supported(),
+            "appVersion": APP_VERSION,
+            **self._hotkey_statuses(),
+        }
+
+    def reload_plugins(self) -> list[dict[str, Any]]:
+        self.external_plugins = self.plugin_manager.discover()
+        return self.external_plugins
+
+    def _set_trusted_plugins(self, trusted: dict[str, str]) -> None:
+        self.settings["trustedPlugins"] = trusted
+        self.settings = save_settings(self.settings)
+
+    def trust_plugin(self, file_path: str) -> dict[str, Any]:
+        res = self.plugin_manager.trust(str(file_path or ""))
+        if res.get("ok"):
+            self.external_plugins = res.get("plugins", self.external_plugins)
+        return res
+
+    def run_external_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
+        return self.plugin_manager.run_python_plugin(plugin_id, arg)
+
+    def open_plugins_folder(self) -> dict[str, Any]:
+        self._suppress_blur(2.0)
+        return self.plugin_manager.open_plugins_folder()
+
+    def create_example_plugin(self) -> dict[str, Any]:
+        res = self.plugin_manager.create_example_plugin()
+        self.external_plugins = res.get("plugins", self.external_plugins)
+        return res
+
+    def refresh_quota(self) -> list[dict[str, Any]]:
+        """Antigravity quota groups plus Claude Code / Claude API / Codex status."""
+        agy_groups = [{**g, "engine": ENGINE_AGY} for g in fetch_model_quota()]
+        if not agy_groups:
+            agy_groups = [g for g in self.quota if g.get("engine", ENGINE_AGY) == ENGINE_AGY]
+        others = engine_quotas(
+            str(self.settings.get("anthropicApiKey") or ""),
+            str(self.settings.get("geminiApiKey") or ""),
+        )
+        groups = agy_groups + others
+        if groups:
+            self.quota = groups
+            self._emit_to_js({"type": "quota", "presetId": "", "quota": groups})
+        return self.quota
+
+    def preview_theme(self, skin_id: str) -> None:
+        hwnd = self._get_native_hwnd()
+        if hwnd:
+            apply_window_chrome(hwnd, dark=not is_light_skin(skin_id))
+
+    def set_glass(self, on: Any) -> dict[str, Any]:
+        """Windows 11 acrylic behind the page (DESIGN.md "Glass"), or the opaque window.
+        The page asks (setting, preview, theme) and turns see-through only once this
+        reports active; it goes opaque again before asking for off. The form and WebView2
+        colours belong to the UI thread; the acrylic tint follows apply_window_chrome's
+        dark flag."""
+        want = on is True and glass_supported()
+        window = self.window
+        native = getattr(window, "native", None) if window else None
+        hwnd = self._get_native_hwnd()
+        if native is None or not hwnd:
+            return {"active": False}
+        result = {"active": False}
+
+        def _apply() -> None:
+            try:
+                from System.Drawing import Color, ColorTranslator  # type: ignore
+
+                accepted = set_glass_backdrop(hwnd, want)
+                if want and not accepted:
+                    set_glass_backdrop(hwnd, False)
+                glass = want and accepted
+                opaque = ColorTranslator.FromHtml(WINDOW_BG)
+                native.BackColor = Color.Black if glass else opaque
+                browser = getattr(native, "webview", None)
+                if browser is not None:
+                    browser.DefaultBackgroundColor = Color.Transparent if glass else opaque
+                result["active"] = glass
+            except Exception:
+                log.exception("glass backdrop failed")
+
+        try:
+            if native.InvokeRequired:
+                from System import Action  # type: ignore
+
+                native.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception:
+            log.exception("glass backdrop: UI thread call failed")
+        if result["active"] != self._glass_on:
+            self._glass_on = result["active"]
+            log.info("glass backdrop %s", "on" if self._glass_on else "off")
+        return result
+
+    def _suppress_blur(self, seconds: float = 2.0) -> None:
+        self._suppress_blur_until = max(self._suppress_blur_until, time.monotonic() + seconds)
+
+    def _get_min_window_size(self, zoom_pct: int | None = None) -> tuple[int, int]:
+        """Zoom-aware minimum logical window size so the layout never drops below
+        MIN_LAYOUT_WIDTH x MIN_LAYOUT_HEIGHT CSS pixels at any zoom level."""
+        z = clamp_ui_zoom(self.settings.get("uiZoom", 100) if zoom_pct is None else zoom_pct)
+        factor = z / 100.0
+        return (
+            max(440, int(round(MIN_LAYOUT_WIDTH * factor))),
+            max(340, int(round(MIN_LAYOUT_HEIGHT * factor))),
+        )
+
+    def _get_target_window_size(self, zoom_pct: int, scale_with_zoom: bool) -> tuple[int, int]:
+        base_w = int(self.settings.get("windowWidth") or 0) or WINDOW_WIDTH
+        base_h = int(self.settings.get("windowHeight") or 0) or WINDOW_HEIGHT
+        min_w, min_h = self._get_min_window_size(zoom_pct)
+        if not scale_with_zoom:
+            return max(min_w, base_w), max(min_h, base_h)
+        factor = clamp_ui_zoom(zoom_pct) / 100.0
+        return (
+            max(min_w, int(round(base_w * factor))),
+            max(min_h, int(round(base_h * factor))),
+        )
+
+    def _apply_window_zoom(
+        self, zoom_pct: int | None = None, scale_with_zoom: bool | None = None
+    ) -> None:
+        hwnd = self._get_native_hwnd()
+        if not hwnd:
+            return
+        z = clamp_ui_zoom(self.settings.get("uiZoom", 100) if zoom_pct is None else zoom_pct)
+        sw = (
+            bool(self.settings.get("scaleWindowWithZoom", True))
+            if scale_with_zoom is None
+            else bool(scale_with_zoom)
+        )
+        if self._window_mode != "normal":
+            return  # maximized / full screen: the CSS zoom alone applies
+        w, h = self._get_target_window_size(z, sw)
+        min_w, min_h = self._get_min_window_size(z)
+        self._suppress_blur(2.0)
+        resize_window_centered(hwnd, w, h, min_logical_width=min_w, min_logical_height=min_h)
+
+    def start_resize(self, edge: str) -> None:
+        """Begin interactive 8-direction drag resize on the frameless window."""
+        if self._is_resizing:
+            return
+        hwnd = self._get_native_hwnd()
+        if not hwnd or self._current_window_mode(hwnd) != "normal":
+            return
+        min_w, min_h = self._get_min_window_size()
+        self._is_resizing = True
+        self._suppress_blur(3.0)
+
+        def _worker() -> None:
+            try:
+                res = interactive_resize_window(
+                    hwnd, edge, min_logical_width=min_w, min_logical_height=min_h
+                )
+                if res:
+                    logical_w, logical_h = res
+                    z = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+                    sw = bool(self.settings.get("scaleWindowWithZoom", True))
+                    factor = (z / 100.0) if sw else 1.0
+                    self.settings["windowWidth"] = max(MIN_LAYOUT_WIDTH, int(round(logical_w / factor)))
+                    self.settings["windowHeight"] = max(MIN_LAYOUT_HEIGHT, int(round(logical_h / factor)))
+                    save_settings(self.settings)
+                    log.info(
+                        "window resized -> logical=%dx%d base=%dx%d (zoom=%d%%)",
+                        logical_w,
+                        logical_h,
+                        self.settings["windowWidth"],
+                        self.settings["windowHeight"],
+                        z,
+                    )
+            except Exception:
+                log.exception("interactive_resize_window failed")
+            finally:
+                self._is_resizing = False
+                self._suppress_blur(0.8)
+
+        threading.Thread(target=_worker, daemon=True, name="FlitResize").start()
+
+    def _mode_rect(self, hwnd: int, mode: str) -> tuple[int, int, int, int] | None:
+        rects = get_window_monitor_rects(hwnd)
+        if not rects:
+            return None
+        monitor, work = rects
+        return monitor if mode == "fullscreen" else work
+
+    def _current_window_mode(self, hwnd: int) -> str:
+        """The recorded mode, or "normal" once the user has dragged / resized the
+        window away from the maximized or full-screen rectangle."""
+        if self._window_mode == "normal":
+            return "normal"
+        if get_window_rect(hwnd) != self._mode_rect(hwnd, self._window_mode):
+            self._window_mode = "normal"
+            self._restore_rect = None
+        return self._window_mode
+
+    def set_window_mode(self, mode: str) -> dict[str, Any]:
+        hwnd = self._get_native_hwnd()
+        if not hwnd:
+            return {"mode": self._window_mode}
+        mode = mode if mode in ("normal", "maximized", "fullscreen") else "normal"
+        current = self._current_window_mode(hwnd)
+        if mode == current:
+            return {"mode": current}
+        self._suppress_blur(1.5)
+        if current == "normal":
+            self._restore_rect = get_window_rect(hwnd)
+        if mode == "normal":
+            rect = self._restore_rect
+            self._window_mode = "normal"
+            self._restore_rect = None
+            if rect:
+                set_window_rect(hwnd, rect)
+        else:
+            target = self._mode_rect(hwnd, mode)
+            if not target:
+                return {"mode": current}
+            self._window_mode = mode
+            set_window_rect(hwnd, target)
+        log.info("window mode -> %s", self._window_mode)
+        return {"mode": self._window_mode}
+
+    def toggle_window_mode(self, mode: str) -> dict[str, Any]:
+        """Enter `mode`, or go back to the normal window if already in it."""
+        hwnd = self._get_native_hwnd()
+        current = self._current_window_mode(hwnd) if hwnd else self._window_mode
+        return self.set_window_mode("normal" if current == mode else mode)
+
+    def _refit_window_mode(self, hwnd: int) -> None:
+        """After the window moved to another monitor: fill that monitor again and
+        re-center the restore rect on it."""
+        if self._window_mode == "normal":
+            return
+        target = self._mode_rect(hwnd, self._window_mode)
+        rects = get_window_monitor_rects(hwnd)
+        if not target or not rects:
+            return
+        if self._restore_rect:
+            _mon, (wl, wt, wr, wb) = rects
+            l, t, r, b = self._restore_rect
+            w, h = min(r - l, wr - wl), min(b - t, wb - wt)
+            x = wl + (wr - wl - w) // 2
+            y = wt + int((wb - wt - h) * 0.36)
+            self._restore_rect = (x, y, x + w, y + h)
+        set_window_rect(hwnd, target)
+
+    def preview_zoom(self, zoom: int, scale_window: bool | None = None) -> None:
+        z = clamp_ui_zoom(zoom)
+        sw = (
+            bool(self.settings.get("scaleWindowWithZoom", True))
+            if scale_window is None
+            else bool(scale_window)
+        )
+        self._apply_window_zoom(z, sw)
+
+    def set_zoom(
+        self, zoom: int, scale_window: bool | None = None, persist: bool = True
+    ) -> dict[str, Any]:
+        z = clamp_ui_zoom(zoom)
+        self.settings["uiZoom"] = z
+        if scale_window is not None:
+            self.settings["scaleWindowWithZoom"] = bool(scale_window)
+        sw = bool(self.settings.get("scaleWindowWithZoom", True))
+        self._apply_window_zoom(z, sw)
+        if persist:
+            self.settings = save_settings(self.settings)
+        return {"ok": True, "uiZoom": z, "scaleWindowWithZoom": sw}
+
+    def _inline_prewarm_enabled(self) -> bool:
+        if not self.settings.get("prewarmEnabled", True):
+            return False
+        # Gemini API runs are plain HTTP calls with nothing to warm up.
+        return engine_of(self._inline_model()) != ENGINE_GEMINI_API
+
+    def _inline_model(self) -> str:
+        """Model of the first in-place selection action's preset (the one most likely to
+        run next), so the warm inline standby matches it and isn't respawned."""
+        for action in self.settings.get("selectionActions") or []:
+            if str(action.get("outputMode") or "replace").lower() == "replace":
+                preset = self._find_preset(str(action.get("presetId") or "translate"))
+                model = preset.get("model")
+                if model:
+                    return str(model)
+                break
+        return str(self.settings.get("defaultModel", "gemini-4-hydrogen-low"))
+
+    def prewarm_inline(self) -> None:
+        if self._inline_prewarm_enabled():
+            self.bridge.prewarm("__inline__", "", self._inline_model())
+
+    def prewarm_preset(self, preset_id: str, model_override: str = "") -> None:
+        if preset_id:
+            self._active_preset_id = preset_id
+        if preset_id and model_override:
+            self._model_overrides[preset_id] = model_override
+        if not self.settings.get("prewarmEnabled", True):
+            return
+        preset = self._find_preset(preset_id)
+        model = (
+            model_override
+            or preset.get("model")
+            or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+        )
+        if engine_of(model) == ENGINE_GEMINI_API:
+            return
+        self.bridge.prewarm(preset_id, preset.get("systemPrompt", ""), model)
+
+    def send_message(
+        self,
+        preset_id: str,
+        message_id: str,
+        text: str,
+        model_override: str = "",
+        images: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        self._suppress_blur(2.0)
+        if preset_id:
+            self._active_preset_id = preset_id
+        if preset_id and model_override:
+            self._model_overrides[preset_id] = model_override
+        preset = self._find_preset(preset_id)
+        model = (
+            model_override
+            or preset.get("model")
+            or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+        )
+        system_prompt = preset.get("systemPrompt", "")
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        api_key = str(self.settings.get("geminiApiKey") or "")
+        try:
+            self.bridge.send_message(
+                preset_id=preset_id,
+                message_id=message_id,
+                text=text,
+                system_prompt=system_prompt,
+                model=model,
+                auto_clean=auto_clean,
+                gemini_api_key=api_key,
+                images=images or [],
+            )
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def stop_generation(self, preset_id: str) -> dict[str, Any]:
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self.bridge.stop_generation(preset_id, auto_clean=auto_clean)
+        return {"ok": True}
+
+    def clear_session(self, preset_id: str) -> dict[str, Any]:
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self.bridge.clear_session(preset_id, auto_clean=auto_clean)
+        self.prewarm_preset(preset_id)
+        return {"ok": True}
+
+    def _reload_engine_models(self) -> None:
+        """Re-list the non-agy models (the Gemini key decides which API models exist)."""
+        def _work() -> None:
+            try:
+                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
+            except Exception:
+                log.exception("reloading engine models failed")
+                return
+            agy = [m for m in self.models if (m.get("engine") or ENGINE_AGY) == ENGINE_AGY]
+            self.models = agy + others
+            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
+            self.refresh_quota()
+
+        threading.Thread(target=_work, daemon=True, name="FlitModelsReload").start()
+
+    def save_settings(self, next_settings: dict[str, Any]) -> dict[str, Any]:
+        old_keys = (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or "")
+        old_bindings = self._hotkey_bindings()
+        old_presets = {p["id"]: p.get("systemPrompt", "") for p in self.settings.get("presets", [])}
+        old_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+        old_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
+
+        # Sync Windows Startup shortcut if changed
+        want_startup = bool(next_settings.get("launchAtLogin", False))
+        actual_startup = set_startup_enabled(want_startup, _pythonw_path(), LAUNCHER_PATH)
+        next_settings["launchAtLogin"] = actual_startup
+        # The UI never holds stored secrets: an empty field keeps the saved key unless
+        # the user pressed 清除 (`<key>Clear`).
+        for key in SECRET_KEYS:
+            typed = str(next_settings.get(key) or "").strip()
+            clear = bool(next_settings.pop(f"{key}Clear", False))
+            next_settings.pop(f"{key}Set", None)
+            next_settings[key] = "" if clear else (typed or str(self.settings.get(key) or ""))
+        # Trust is granted only through trust_plugin(); a Settings draft opened earlier
+        # must not overwrite (or forge) it.
+        next_settings["trustedPlugins"] = dict(self.settings.get("trustedPlugins") or {})
+        # Preserve the latest dragged window dimensions (Settings draft doesn't edit them).
+        next_settings["windowWidth"] = self.settings.get("windowWidth", 0)
+        next_settings["windowHeight"] = self.settings.get("windowHeight", 0)
+
+        self.settings = save_settings(next_settings)
+        if self.settings.get("activePresetId"):
+            self._active_preset_id = str(self.settings["activePresetId"])
+
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self.bridge.configure(
+            idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
+            auto_clean=auto_clean,
+            anthropic_api_key=str(self.settings.get("anthropicApiKey") or ""),
+        )
+        if old_keys != (self.settings.get("geminiApiKey") or "", self.settings.get("anthropicApiKey") or ""):
+            self._reload_engine_models()
+
+        for p in self.settings.get("presets", []):
+            pid = p.get("id")
+            if pid in old_presets and old_presets[pid] != p.get("systemPrompt", ""):
+                self.bridge.clear_session(pid, auto_clean=auto_clean)
+
+        if self.window:
+            try:
+                hwnd = self._get_native_hwnd()
+                set_window_topmost(hwnd, bool(self.settings.get("alwaysOnTop", True)))
+                apply_window_chrome(
+                    hwnd,
+                    dark=not is_light_skin(self.settings.get("theme", "midnight")),
+                )
+                new_zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+                new_scale_win = bool(self.settings.get("scaleWindowWithZoom", True))
+                if new_zoom != old_zoom or new_scale_win != old_scale_win:
+                    self._apply_window_zoom(new_zoom, new_scale_win)
+            except Exception:
+                pass
+
+        new_bindings = self._hotkey_bindings()
+        if new_bindings != old_bindings:
+            self.hotkeys.update_hotkeys(new_bindings)
+            if self.tray and new_bindings["toggle"] != old_bindings["toggle"]:
+                self.tray.title = f"Flit ({new_bindings['toggle']})"
+
+        return {
+            "ok": True,
+            "geminiApiKeySet": bool(self.settings.get("geminiApiKey")),
+            "anthropicApiKeySet": bool(self.settings.get("anthropicApiKey")),
+            **self._hotkey_statuses(),
+            "launchAtLogin": actual_startup,
+        }
+
+    def hide_window(self) -> None:
+        # Runs on the UI thread too (window closing), so _lock is held only for the flag
+        # flip, never across window.hide() — which Invokes onto the UI thread.
+        with self._lock:
+            window = self.window
+            if not window or not self.visible:
+                return
+            # Flip first so the Deactivate fired by Hide() doesn't queue a second hide.
+            self.visible = False
+        self._park_page_for_hide(window)
+        try:
+            log.info("hide_window called (hwnd=%s)", self._get_native_hwnd())
+            window.hide()
+        except Exception:
+            log.exception("hide_window failed")
+        self._set_webview_memory(low=True)
+
+    def _set_webview_memory(self, low: bool) -> None:
+        """While hidden, ask WebView2 to give back memory it can rebuild (caches, freed
+        heap); back to normal when shown. Scripts keep running either way, so replies
+        streaming into a hidden window still arrive. Queued on the UI thread without
+        waiting: CoreWebView2 belongs to that thread."""
+        native = getattr(self.window, "native", None) if self.window else None
+        if native is None or self._webview_low_memory == low:
+            return
+        self._webview_low_memory = low
+
+        def _apply() -> None:
+            try:
+                from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel  # type: ignore
+
+                core = getattr(getattr(native, "webview", None), "CoreWebView2", None)
+                if core is not None:
+                    core.MemoryUsageTargetLevel = (
+                        CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
+                    )
+            except Exception:
+                log.debug("WebView2 memory target not set", exc_info=True)
+
+        try:
+            from System import Action  # type: ignore
+
+            native.BeginInvoke(Action(_apply))
+        except Exception:
+            log.debug("WebView2 memory target not queued", exc_info=True)
+
+    @staticmethod
+    def _park_page_for_hide(window: Any) -> None:
+        """Let the page pause its animations and turn the shell transparent before the
+        window goes: WebView2 keeps the page "visible" after Form.Hide() and shows the
+        last painted frame on the next Show, so the parked frame must be painted first."""
+        native = getattr(window, "native", None)
+        # evaluate_js waits on the UI thread, so from the UI thread itself it would deadlock.
+        if native is None or not native.InvokeRequired:
+            return
+        try:
+            if window.evaluate_js("window.__flitWillHide ? window.__flitWillHide() : 0"):
+                time.sleep(0.03)  # about two frames for the parked frame to be composed
+        except Exception:
+            log.debug("will-hide hook failed", exc_info=True)
+
+    def _get_native_hwnd(self) -> int:
+        try:
+            if self.window and getattr(self.window, "native", None) is not None:
+                return int(self.window.native.Handle.ToInt64())
+        except Exception:
+            pass
+        return 0
+
+    def _apply_native_icon(self, hwnd: int) -> None:
+        if not APP_ICO_PATH.exists():
+            return
+        ico_str = str(APP_ICO_PATH)
+        if hwnd:
+            set_window_icon(hwnd, ico_str)
+        try:
+            if self.window and getattr(self.window, "native", None) is not None:
+                import System.Drawing as WinDrawing  # type: ignore
+
+                form = self.window.native
+                ico_obj = WinDrawing.Icon(ico_str)
+                if form.InvokeRequired:
+                    from System import Action  # type: ignore
+
+                    form.Invoke(Action(lambda: setattr(form, "Icon", ico_obj)))
+                else:
+                    form.Icon = ico_obj
+        except Exception:
+            pass
+
+    def _hook_blur_event(self) -> None:
+        if self._blur_hooked:
+            return
+        try:
+            if self.window and getattr(self.window, "native", None) is not None:
+                form = self.window.native
+
+                def _on_deactivate(_sender: Any, _args: Any) -> None:
+                    if not self.visible or self._is_resizing:
+                        return
+                    if bool(self.settings.get("alwaysOnTop", True)):
+                        return
+                    if not bool(self.settings.get("hideOnBlur", True)):
+                        return
+                    blur_at = time.monotonic()
+                    if blur_at < self._suppress_blur_until:
+                        log.info("ignored deactivate: within post-action blur guard")
+                        return
+                    if self.bridge.has_active_streams():
+                        log.info("ignored deactivate: active stream in progress")
+                        return
+                    # Snapshot input idleness *now*: a real blur follows a click /
+                    # Alt+Tab, a focus steal by another program does not.
+                    idle_ms = get_idle_ms()
+                    threading.Thread(
+                        target=self._hide_if_really_blurred,
+                        args=(idle_ms, blur_at),
+                        daemon=True,
+                    ).start()
+
+                form.Deactivate += _on_deactivate
+                self._blur_hooked = True
+                log.info("WinForms Deactivate (hide-on-blur) hooked")
+        except Exception:
+            log.exception("Failed to hook Deactivate event")
+
+    def set_file_dialog_open(self, is_open: bool) -> None:
+        if is_open:
+            # Safety expiry in case the UI never reports the dialog closing.
+            self._file_dialog_until = time.monotonic() + 600
+            log.info("file dialog opened; hide-on-blur suspended")
+            return
+        self._file_dialog_until = 0.0
+        log.info("file dialog closed; hide-on-blur resumed")
+        if self.visible:
+            force_foreground(
+                WINDOW_TITLE,
+                always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+                hwnd=self._get_native_hwnd(),
+            )
+
+    def _is_agy_related_window(self, fg_pid: int, who: str) -> bool:
+        if fg_pid and fg_pid in self.bridge.get_child_pids():
+            return True
+        exe_path = who.split(" | ", 1)[0].strip().lower()
+        exe_name = os.path.basename(exe_path)
+        if exe_name == "agy.exe" or "\\agy\\" in exe_path or "/agy/" in exe_path:
+            return True
+        if exe_name in ("conhost.exe", "openconsole.exe", "windowsterminal.exe"):
+            if "agy.exe" in who.lower():
+                return True
+            # Windows 11 may briefly flash a console host (Windows Terminal with a
+            # bare "Terminal" title) while agy.exe starts, before its title updates.
+            if self.bridge.has_recent_spawn(12.0):
+                return True
+        return False
+
+    def _hide_if_really_blurred(self, idle_ms_at_blur: int = 0, blur_at: float = 0.0) -> None:
+        """Deactivate can fire spuriously right after showing (focus bouncing between
+        the form, the WebView2 child and the previously active app). Only hide once the
+        foreground has settled on a window that isn't ours."""
+        shown_at = self._last_shown_at
+        delay = max(0.2, 0.8 - (time.monotonic() - shown_at))
+        time.sleep(delay)
+        if not self.visible or self._is_resizing or self._last_shown_at != shown_at:
+            return
+        now = time.monotonic()
+        if self.bridge.has_active_streams():
+            log.info("ignored deactivate: active stream in progress")
+            return
+        if now < self._suppress_blur_until or (blur_at and blur_at < self._suppress_blur_until):
+            log.info("ignored deactivate: within post-action blur guard")
+            return
+        own_pid = os.getpid()
+        fg_hwnd, fg_pid = get_foreground_info()
+        if not fg_hwnd:
+            time.sleep(0.15)
+            fg_hwnd, fg_pid = get_foreground_info()
+        if not fg_hwnd or fg_pid == own_pid:
+            log.info("ignored spurious deactivate (fg=%s pid=%s)", fg_hwnd, fg_pid)
+            return
+        if now < self._file_dialog_until:
+            log.info("ignored deactivate: file dialog open (fg=%s)", fg_hwnd)
+            return
+        own_hwnd = self._get_native_hwnd()
+        if own_hwnd and get_root_owner(fg_hwnd) == own_hwnd:
+            log.info("ignored deactivate: owned dialog in front (fg=%s)", fg_hwnd)
+            return
+        who = describe_window(fg_hwnd, fg_pid)
+        if self._is_agy_related_window(fg_pid, who):
+            log.info("ignored deactivate: background agy process focus bounce (pid=%s [%s])", fg_pid, who)
+            # Pull focus back so the caret isn't left on the flashing console window.
+            if self.visible:
+                force_foreground(
+                    WINDOW_TITLE,
+                    always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+                    hwnd=self._get_native_hwnd(),
+                )
+            return
+        if idle_ms_at_blur > 1200:
+            log.info(
+                "focus stolen without user input (idle %sms) by pid=%s [%s]; keeping window",
+                idle_ms_at_blur, fg_pid, who,
+            )
+            return
+        log.info("hide on blur (idle %sms) -> pid=%s [%s]", idle_ms_at_blur, fg_pid, who)
+        self.hide_window()
+
+    def show_window(
+        self,
+        record_previous: bool = True,
+        anchor_point: tuple[int, int] | None = None,
+    ) -> None:
+        """Show the main window on the monitor the user is working on: the one
+        containing `anchor_point` (selection caret) or, by default, the mouse cursor."""
+        self._warm_tts()
+        self._set_webview_memory(low=False)
+        hwnd = 0
+        if record_previous:
+            own_hwnd = self._get_native_hwnd()
+            fg_hwnd, fg_pid = get_foreground_info()
+            if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
+                self._prev_hwnd = fg_hwnd
+        # _show_lock serializes show sequences; it is never taken on the UI thread, so it
+        # may be held across window.show() / SetWindowPos (both wait on the UI thread).
+        with self._show_lock:
+            with self._lock:
+                window = self.window
+                was_visible = self.visible
+            if not window:
+                return
+            try:
+                hwnd = self._get_native_hwnd()
+                if not was_visible and move_window_to_active_monitor(hwnd, anchor_point):
+                    log.info("moved window to active monitor (anchor=%s)", anchor_point)
+                    self._refit_window_mode(hwnd)
+                self._last_shown_at = time.monotonic()
+                self._suppress_blur(0.9)
+                log.info("show_window called (hwnd=%s)", hwnd)
+                window.show()
+                hwnd = self._get_native_hwnd()
+                with self._lock:
+                    self.visible = True
+            except Exception:
+                log.exception("show_window failed")
+        if hwnd:
+            apply_window_chrome(
+                hwnd,
+                dark=not is_light_skin(self.settings.get("theme", "midnight")),
+            )
+            if APP_ICO_PATH.exists():
+                set_window_icon(hwnd, str(APP_ICO_PATH))
+        self._hook_blur_event()
+        force_foreground(
+            WINDOW_TITLE,
+            always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+            hwnd=hwnd,
+        )
+        # Also nudge WinForms Activate on the UI thread if Windows held focus during Alt+Space
+        try:
+            native = getattr(self.window, "native", None) if self.window else None
+            if native is not None and hwnd and get_foreground_info()[0] != hwnd:
+                from System import Action  # type: ignore
+
+                def _activate() -> None:
+                    try:
+                        native.Activate()
+                    except Exception:
+                        pass
+
+                if native.InvokeRequired:
+                    native.BeginInvoke(Action(_activate))
+                else:
+                    _activate()
+        except Exception:
+            pass
+        try:
+            if self.window:
+                self.window.evaluate_js("window.__flitFocus && window.__flitFocus();")
+        except Exception:
+            log.exception("focus js failed")
+        active_id = self._active_preset_id or self.settings.get("activePresetId") or (
+            self.settings.get("presets", [{}])[0].get("id", "translate")
+        )
+        self.prewarm_preset(active_id, self._model_overrides.get(active_id, ""))
+
+    def _warm_tts(self) -> None:
+        """Import the speech engine in the background the first time the window shows.
+
+        edge-tts and aiohttp take about a second to import, so they are not loaded at
+        boot (Flit starts hidden, often at login, and many sessions never speak). Once
+        the window is up, a reply that is read aloud follows within seconds."""
+        if self._tts_warming:
+            return
+        self._tts_warming = True
+
+        def _import() -> None:
+            try:
+                import tts_engine  # noqa: F401
+            except Exception:
+                log.exception("loading the speech engine failed")
+
+        threading.Thread(target=_import, daemon=True, name="FlitTtsWarmup").start()
+
+    def toggle_window(self) -> None:
+        # Drop presses that arrive while a previous show/hide is still running.
+        if not self._toggle_lock.acquire(blocking=False):
+            log.info("toggle_window ignored (busy)")
+            return
+        try:
+            log.info("toggle_window triggered (visible=%s)", self.visible)
+            own_hwnd = self._get_native_hwnd()
+            if self.visible and own_hwnd and get_foreground_info()[0] != own_hwnd:
+                # Visible but covered (e.g. focus was stolen): bring it back, don't hide.
+                log.info("window visible but not foreground; bringing to front")
+                self.show_window()
+            elif self.visible:
+                self.hide_window()
+            else:
+                self.show_window()
+        finally:
+            self._toggle_lock.release()
+
+    # --- window switcher (switch hotkey / "/w") -------------------------------------------
+    # Titles are private: they go to the WebView only, never to the log.
+
+    def open_window_switcher(self) -> None:
+        """Switch hotkey: show Flit with the window list. Pressed again while it is
+        in front, the list moves its selection on, like a second Alt+Tab."""
+        if not self._toggle_lock.acquire(blocking=False):
+            log.info("open_window_switcher ignored (busy)")
+            return
+        try:
+            own_hwnd = self._get_native_hwnd()
+            in_front = bool(self.visible and own_hwnd and get_foreground_info()[0] == own_hwnd)
+            log.info("open_window_switcher (in front=%s)", in_front)
+            if not in_front:
+                self.show_window()
+            self._emit_action_to_js({"type": "openWindowSwitcher", "refresh": not in_front})
+        finally:
+            self._toggle_lock.release()
+
+    def list_windows(self) -> dict[str, Any]:
+        prev = self._prev_hwnd
+        current = {h for h in (prev, get_root_owner(prev)) if h}
+        try:
+            return self.switcher.list_windows(current, monitor_of(self._get_native_hwnd()))
+        except Exception:
+            log.exception("list_windows failed")
+            return {"ok": False, "error": "無法列出視窗", "windows": []}
+
+    def get_window_icons(self, hwnds: list[Any]) -> dict[str, str]:
+        try:
+            return self.switcher.icons(hwnds if isinstance(hwnds, list) else [])
+        except Exception:
+            log.exception("get_window_icons failed")
+            return {}
+
+    def _window_center(self) -> tuple[int, int] | None:
+        rect = get_window_rect(self._get_native_hwnd())
+        if not rect:
+            return get_cursor_point()
+        left, top, right, bottom = rect
+        return (left + right) // 2, (top + bottom) // 2
+
+    def switch_window(self, hwnd: Any, mode: str = "") -> dict[str, Any]:
+        """Activate a window from the last listing. mode "move-here" first brings it onto
+        the monitor Flit is on. A refusal keeps Flit open to show why."""
+        target = self.switcher.checked(hwnd)
+        if not target:
+            return {"ok": False, "gone": True, "error": "這個視窗已經關閉了"}
+        if mode == "move-here":
+            if input_blocked(target):
+                return {"ok": False, "error": "這個視窗以系統管理員身分執行，無法搬移；按 Enter 可直接切過去"}
+            point = self._window_center()
+            if point and not move_to_monitor_at(target, point):
+                return {"ok": False, "error": "無法把這個視窗搬到這個螢幕；按 Enter 可直接切過去"}
+        if not bring_to_front(target):
+            return {"ok": False, "error": "Windows 沒有讓這個視窗切到前景"}
+        self.hide_window()
+        self.switcher.record_use(target)
+        return {"ok": True}
+
+    def paste_to_window(self, hwnd: Any, text: str) -> dict[str, Any]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "沒有可貼上的回覆"}
+        target = self.switcher.checked(hwnd)
+        if not target:
+            return {"ok": False, "gone": True, "error": "這個視窗已經關閉了"}
+        if input_blocked(target):
+            # Windows drops keys sent to an elevated window: leave the paste to the user.
+            copy_to_clipboard(cleaned)
+            return {
+                "ok": False,
+                "error": "這個視窗以系統管理員身分執行，無法自動貼上；回覆已複製，按 Enter 切過去後再貼上",
+            }
+        self.switcher.record_use(target)
+        return self._paste_to(prepare_activation(target), cleaned)
+
+    @staticmethod
+    def _extract_clean_replacement(raw: str) -> str:
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        m_main = re.search(r"\[MAIN[^\]]*\](.*?)\[/MAIN\]", text, flags=re.DOTALL | re.IGNORECASE)
+        if m_main:
+            return m_main.group(1).strip()
+        m_item = re.search(r"\[ITEM[^\]]*\](.*?)\[/ITEM\]", text, flags=re.DOTALL | re.IGNORECASE)
+        if m_item:
+            return m_item.group(1).strip()
+        # Strip wrapping markdown code fence if the entire output is fenced
+        m_fence = re.match(r"^```[a-zA-Z0-9_-]*\s*\n(.*?)\n```\s*$", text, flags=re.DOTALL)
+        if m_fence:
+            return m_fence.group(1).strip()
+        return text
+
+    def _paste_tooltip_result(self, text: str) -> None:
+        target = self._prev_hwnd
+
+        def _run() -> None:
+            ok = paste_text_to_window(target, text)
+            log.info("tooltip result pasted=%s (hwnd=%s, chars=%d)", ok, target, len(text))
+            self._warn_if_paste_failed(ok)
+
+        threading.Thread(target=_run, daemon=True, name="TooltipPasteResult").start()
+
+    def _warn_if_paste_failed(self, ok: bool) -> None:
+        # A successful paste needs no notice (Ctrl+Z undoes it in the target app).
+        # paste_text_to_window always leaves the text on the clipboard first.
+        if not ok:
+            self.selection_tooltip.show_toast("無法貼回，結果已複製到剪貼簿", kind="warn", duration=2.4)
+
+    def _on_tooltip_continue(self, text: str, result: str, action_name: str) -> None:
+        """Result card -> main window: carry the original text and the result over
+        so the user can ask a follow-up question."""
+        self._auto_selected_text = False
+
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
+            self._emit_action_to_js(
+                {
+                    "type": "continueSelectionResult",
+                    "text": text,
+                    "result": result,
+                    "actionName": action_name,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipContinue").start()
+
+    def _on_tooltip_cancel_busy(self) -> None:
+        if self._inline_cancel is not None:
+            self._inline_cancel.set()
+            self._inline_cancel = None
+        threading.Thread(target=self.bridge.cancel_inline, daemon=True, name="InlineCancel").start()
+
+    def _on_tooltip_select_action(self, action_id: str, text: str) -> None:
+        self._auto_selected_text = False
+        actions = self.settings.get("selectionActions") or []
+        action = next((a for a in actions if a.get("id") == action_id), None) or (
+            actions[0] if actions else {}
+        )
+        out_mode = str(action.get("outputMode") or "replace").lower()
+
+        if out_mode == "replace":
+            action_name = str(action.get("name") or "處理文字")
+            target_hwnd = self._prev_hwnd
+            preset = self._find_preset(str(action.get("presetId") or "translate"))
+            model = (
+                preset.get("model")
+                or self.settings.get("defaultModel", "gemini-4-hydrogen-low")
+            )
+            api_key = str(self.settings.get("geminiApiKey") or "")
+            action_prompt = str(action.get("prompt") or "").strip()
+            if not action_prompt:
+                action_prompt = (
+                    "若原文為非繁體中文，請翻譯成自然流暢的繁體中文（台灣用語）；"
+                    "若原文為繁體中文，請翻譯成自然道地的英文。"
+                )
+
+            in_place = self._selection_in_place
+
+            if in_place:
+                direct_prompt = (
+                    "你正在執行原地文字替換功能。"
+                    "請嚴格只輸出「可直接替換原文字的最終純文字結果」，"
+                    "絕對不要加上任何前言、解釋、引號、Markdown 標記、補充說明或 [MAIN]/[ITEM] 標籤。\n\n"
+                    f"[動作指令]\n{action_prompt}\n\n"
+                    f"[原始文字]\n{text}"
+                )
+                system_prompt = (
+                    "你是專業的即時文字替換助手。一律只輸出可直接貼上替換的最終文字本體，"
+                    "不加任何額外說明、標籤或格式包裝。"
+                )
+            else:
+                # Read-only selection (chat bubble, web page...): nothing to replace, so the
+                # result is shown inside the tooltip instead of pasted somewhere else.
+                direct_prompt = (
+                    "請處理下列選取文字，結果會顯示在小型浮動視窗中供使用者閱讀。"
+                    "請直接輸出結果本體，不要加任何前言、引號、Markdown 標記或 [MAIN]/[ITEM] 標籤；"
+                    "若原文只是單字或短語，可在結果後換行附上一行簡短說明。\n\n"
+                    f"[動作指令]\n{action_prompt}\n\n"
+                    f"[原始文字]\n{text}"
+                )
+                system_prompt = "你是精簡的即時文字助手，只輸出結果本體，不加多餘說明或格式包裝。"
+
+            if self._inline_cancel is not None:
+                self._inline_cancel.set()
+            cancel_ev = threading.Event()
+            self._inline_cancel = cancel_ev
+
+            self.selection_tooltip.show_busy(action_name)
+            t_action = time.perf_counter()
+            timing: dict[str, float] = {}
+            streamed: list[str] = []
+            last_push = [0.0]
+
+            def _on_delta(delta: str) -> None:
+                if cancel_ev.is_set():
+                    return
+                now = time.perf_counter()
+                timing.setdefault("first", now - t_action)
+                streamed.append(delta)
+                # Read-only target: show the answer growing inside the tooltip instead
+                # of waiting for the final result (throttled to keep WinForms calm).
+                if not in_place and now - last_push[0] >= 0.08:
+                    partial = "".join(streamed).strip()
+                    if partial:
+                        last_push[0] = now
+                        self.selection_tooltip.show_result(action_name, partial, streaming=True)
+
+            def _on_done(resp_text: str, err: str | None) -> None:
+                if cancel_ev.is_set():
+                    return
+                if self._inline_cancel is cancel_ev:
+                    # Finished: closing the tooltip from now on must not cancel anything.
+                    self._inline_cancel = None
+                first = timing.get("first")
+                elapsed = time.perf_counter() - t_action
+                log.info(
+                    "inline timing [%s]: first_token=%s done=%.2fs",
+                    action_name,
+                    f"{first:.2f}s" if first is not None else "n/a",
+                    elapsed,
+                )
+                if err:
+                    log.warning("inline replace failed: %s", err)
+                    self.selection_tooltip.show_error(err)
+                    return
+                cleaned = self._extract_clean_replacement(resp_text)
+                if not cleaned:
+                    self.selection_tooltip.show_error("模型未回傳可替換的文字")
+                    return
+                if not in_place:
+                    log.info("inline result [%s] shown in tooltip (chars=%d)", action_name, len(cleaned))
+                    self.selection_tooltip.show_result(action_name, cleaned, elapsed=elapsed)
+                    return
+                self.selection_tooltip.hide(restore_prev=False)
+                time.sleep(0.06)
+                ok = paste_text_to_window(target_hwnd, cleaned)
+                log.info(
+                    "inline replace [%s] pasted=%s (hwnd=%s, chars=%d)",
+                    action_name, ok, target_hwnd, len(cleaned),
+                )
+                if not ok:
+                    time.sleep(0.12)
+                    self._warn_if_paste_failed(ok)
+
+            self.bridge.run_inline_oneshot(
+                prompt_text=direct_prompt,
+                system_prompt=system_prompt,
+                model=model,
+                gemini_api_key=api_key,
+                cancel_event=cancel_ev,
+                on_complete=_on_done,
+                on_delta=_on_delta,
+                keep_standby=self._inline_prewarm_enabled(),
+            )
+            return
+
+        # Chat output mode -> hide tooltip and open Flit window
+        self.selection_tooltip.hide(restore_prev=False)
+
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
+            self._emit_action_to_js(
+                {
+                    "type": "runSelectionAction",
+                    "actionId": action_id,
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipRunAction").start()
+
+    def _on_tooltip_custom(self, text: str) -> None:
+        self._auto_selected_text = False
+        def _run() -> None:
+            self._suppress_blur(2.5)
+            self.show_window(record_previous=False, anchor_point=self._selection_anchor_pt)
+            self._emit_action_to_js(
+                {
+                    "type": "selectionAction",
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+        threading.Thread(target=_run, daemon=True, name="TooltipCustomAction").start()
+
+    def _on_tooltip_dismiss(self, restore_prev: bool) -> None:
+        # Closing the tooltip while a result is still streaming in aborts that run, so
+        # late chunks can't pop the tooltip back up.
+        if self._inline_cancel is not None:
+            self._on_tooltip_cancel_busy()
+        was_auto = self._auto_selected_text
+        self._auto_selected_text = False
+        if restore_prev and self._prev_hwnd:
+            target = self._prev_hwnd
+            fn = collapse_selection_to_end if was_auto else activate_window
+            threading.Thread(target=fn, args=(target,), daemon=True).start()
+
+    def trigger_selection_translate(self) -> None:
+        # A double-tapped hotkey would interleave two synthetic Ctrl+C sequences and
+        # lose the user's original clipboard, so drop presses while one is running.
+        if not self._selection_lock.acquire(blocking=False):
+            log.info("selection action ignored (busy)")
+            return
+        try:
+            self._trigger_selection_translate()
+        finally:
+            self._selection_lock.release()
+
+    def _trigger_selection_translate(self) -> None:
+        log.info("selection action triggered")
+        t_hotkey = time.perf_counter()
+        own_hwnd = self._get_native_hwnd()
+        fg_hwnd, fg_pid = get_foreground_info()
+        if fg_hwnd and fg_hwnd != own_hwnd and fg_pid != os.getpid():
+            self._prev_hwnd = fg_hwnd
+        anchor = get_selection_anchor(self._prev_hwnd)
+        anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+        self._selection_anchor_pt = anchor_pt
+        # Probe (via UI Automation) whether the selection lives in an editable box while
+        # Ctrl+C runs, before the tooltip takes focus.
+        probe: dict[str, Any] = {"state": "unknown", "rect": None}
+        caret = has_win32_caret(self._prev_hwnd)
+
+        def _probe() -> None:
+            probe.update(probe_focused_text(0.6))
+
+        probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
+        probe_thread.start()
+        text, auto_selected = capture_selected_text()
+        self._auto_selected_text = auto_selected
+        probe_thread.join(0.7)
+        state = probe["state"]
+        # Apps without a real Win32 caret (Chromium, Electron, Qt, WPF): anchor to the
+        # UIA selection / caret rect instead of the mouse cursor. Skip it when the
+        # copied text came from elsewhere (mouse selection while the input box keeps
+        # keyboard focus) — the cursor is the better hint there.
+        uia_rect = probe.get("rect")
+        if (
+            uia_rect
+            and not anchor.get("caret")
+            and not (state == "edit-no-selection" and not auto_selected)
+        ):
+            anchor = get_selection_anchor(self._prev_hwnd, text_rect=uia_rect)
+            anchor_pt = (int(anchor.get("x", 0)), int(anchor.get("top", 0)))
+            self._selection_anchor_pt = anchor_pt
+            log.info("selection anchor from UIA rect %s (caret=%s)", uia_rect, anchor.get("caret"))
+        self._selection_in_place = bool(
+            auto_selected or state == "editable" or (state == "unknown" and caret)
+        )
+        log.info(
+            "selection target: state=%s caret=%s auto=%s -> %s",
+            state, caret, auto_selected,
+            "replace in place" if self._selection_in_place else "show in tooltip",
+        )
+        mode = self.settings.get("selectionActionMode", "tooltip")
+
+        if mode == "tooltip" and text:
+            # Make sure the inline standby process is warm while the user picks an action
+            # (no-op when it already is).
+            self.prewarm_inline()
+            actions = self.settings.get("selectionActions") or []
+            skin = str(self.settings.get("theme") or "midnight")
+            zoom = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+            if self.selection_tooltip.show(text, actions, anchor, skin_id=skin, ui_zoom=zoom):
+                log.info("selection tooltip shown after %.0fms", (time.perf_counter() - t_hotkey) * 1000)
+                return
+
+        if not text:
+            # e.g. elevated (UIPI-blocked) target or a control that can't copy.
+            log.info("selection capture empty; opening window on the source monitor")
+        self.show_window(record_previous=False, anchor_point=anchor_pt)
+        if mode == "direct-translate":
+            self._emit_action_to_js({"type": "translateSelection", "text": text})
+        else:
+            self._emit_action_to_js(
+                {
+                    "type": "selectionAction",
+                    "text": text,
+                    "hasPrevWindow": bool(self._prev_hwnd),
+                }
+            )
+
+    def toggle_always_on_top(self, value: bool) -> None:
+        self.settings["alwaysOnTop"] = bool(value)
+        save_settings(self.settings)
+        set_window_topmost(self._get_native_hwnd(), bool(value))
+        log.info("toggle_always_on_top -> %s", bool(value))
+
+    def open_login_terminal(self) -> None:
+        agy = find_agy_executable()
+        if not agy:
+            return
+        try:
+            # A string command line, so the path is quoted for cmd.exe itself: as a list
+            # item an unquoted path containing & would be split into a second command.
+            # Windows paths cannot contain double quotes.
+            subprocess.Popen(
+                f'cmd.exe /k "{agy}"',
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+        except Exception:
+            pass
+
+    def copy_text(self, text: str) -> None:
+        copy_to_clipboard(text)
+
+    def open_url(self, url: str) -> dict[str, Any]:
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "網址不可為空"}
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return {"ok": False, "error": "僅支援 http:// 或 https:// 網址"}
+        try:
+            os.startfile(cleaned)
+            # Host only: full URLs carry the user's search queries.
+            log.info("open_url -> %s", parsed.netloc)
+            return {"ok": True}
+        except Exception as exc:
+            log.exception("open_url failed: %s", parsed.netloc)
+            return {"ok": False, "error": str(exc)}
+
+    def paste_to_previous(self, text: str) -> dict[str, Any]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "沒有可貼上的內容"}
+        return self._paste_to(self._prev_hwnd, cleaned)
+
+    def _paste_to(self, target_hwnd: int, text: str) -> dict[str, Any]:
+        """Hide Flit, then paste `text` into `target_hwnd` (it is on the clipboard
+        either way)."""
+        self.hide_window()
+        if not target_hwnd:
+            copy_to_clipboard(text)
+            return {"ok": False, "error": "已複製到剪貼簿，但找不到先前的視窗"}
+        if paste_text_to_window(target_hwnd, text):
+            log.info("paste succeeded (hwnd=%s)", target_hwnd)
+            return {"ok": True}
+        return {"ok": False, "error": "已複製到剪貼簿，但無法自動貼回原視窗"}
+
+    def _on_window_closing(self) -> bool:
+        if self._closing:
+            return True
+        self.hide_window()
+        return False
+
+    def _start_tray(self) -> None:
+        def _toggle(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            self.toggle_window()
+
+        def _quit(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            self.shutdown()
+
+        menu = pystray.Menu(
+            pystray.MenuItem("顯示 / 隱藏 Flit", _toggle, default=True),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("結束 Flit", _quit),
+        )
+        self.tray = TrayIcon(
+            "flit",
+            create_tray_image(),
+            f"Flit ({self.settings.get('hotkey', 'Alt+Space')})",
+            menu,
+        )
+        threading.Thread(target=self.tray.run, daemon=True, name="FlitTray").start()
+
+    def shutdown(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self.show_signal.stop()
+        self.hotkeys.stop()
+        self.selection_tooltip.dispose()
+        auto_clean = bool(self.settings.get("autoCleanConversations", True))
+        self.bridge.cleanup_all(auto_clean=auto_clean)
+        if self.tray:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        if self.window:
+            try:
+                self.window.destroy()
+            except Exception:
+                pass
+
+    def run(self) -> None:
+        def _load_models_and_quota() -> None:
+            try:
+                agy_models = fetch_available_models()
+            except Exception:
+                log.exception("loading agy models failed")
+                agy_models = list(FALLBACK_MODELS) if self._agy_installed else []
+            try:
+                others = extra_models(str(self.settings.get("geminiApiKey") or ""))
+            except Exception:
+                log.exception("loading engine models failed")
+                others = []
+            self.models = [{**m, "engine": m.get("engine") or ENGINE_AGY} for m in agy_models] + others
+            log.info("models loaded: %d agy + %d other engines", len(agy_models), len(others))
+            # The UI may have asked for its initial state before this finished.
+            self._emit_to_js({"type": "models", "presetId": "", "models": self.models})
+            self.refresh_quota()
+            update_agy_async()
+
+        threading.Thread(target=_load_models_and_quota, daemon=True, name="FlitModels").start()
+
+        ui_file = APP_DIR / "ui" / "index.html"
+        if not ui_file.exists():
+            raise FileNotFoundError(f"找不到前端畫面：{ui_file}")
+        html_content = ui_file.read_text(encoding="utf-8")
+
+        init_w, init_h = self._get_target_window_size(
+            int(self.settings.get("uiZoom", 100)),
+            bool(self.settings.get("scaleWindowWithZoom", True)),
+        )
+        min_w, min_h = self._get_min_window_size()
+        x, y = get_screen_center(init_w, init_h)
+        self.window = webview.create_window(
+            title=WINDOW_TITLE,
+            html=html_content,
+            js_api=JsApi(self),
+            width=init_w,
+            height=init_h,
+            x=x,
+            y=y,
+            min_size=(min_w, min_h),
+            resizable=True,
+            frameless=True,
+            easy_drag=False,
+            on_top=bool(self.settings.get("alwaysOnTop", True)),
+            hidden=not self.show_on_start,
+            # Never transparent=True for glass: pywebview then forces Show() on navigation,
+            # which breaks the hidden start. set_glass() switches the colours at runtime.
+            background_color=WINDOW_BG,
+        )
+        self.window.events.closing += self._on_window_closing
+
+        def _on_started() -> None:
+            log.info(
+                "webview started; hotkeys toggle=%s translate=%s switch=%s",
+                self.settings.get("hotkey"),
+                self.settings.get("translateHotkey"),
+                self.settings.get("switchHotkey"),
+            )
+            self.hotkeys.start()
+            log.info("hotkey statuses: %s", self.hotkeys.statuses)
+            days = int(self.settings.get("historyRetentionDays", 30))
+            threading.Thread(
+                target=lambda: _safe_purge_history(days), daemon=True, name="HistoryPurge"
+            ).start()
+            # Load the UI Automation assemblies once (~1s cold) so the selection probe stays
+            # within its short timeout on the first hotkey press. Must run only after
+            # pywebview has initialised pythonnet: importing `clr` concurrently with
+            # webview start-up leaves a half-initialised module and crashes Flit.
+            threading.Thread(
+                target=probe_focused_text, args=(5.0,), daemon=True, name="UiaWarmup"
+            ).start()
+            self.show_signal.start()
+            self._start_tray()
+            hwnd = self._get_native_hwnd()
+            log.info("initial hwnd=%s show_on_start=%s", hwnd, self.show_on_start)
+            apply_window_chrome(
+                hwnd,
+                dark=not is_light_skin(self.settings.get("theme", "midnight")),
+            )
+            self._apply_native_icon(hwnd)
+            if bool(self.settings.get("scaleWindowWithZoom", True)):
+                self._apply_window_zoom()
+            self._hook_blur_event()
+            active_id = self.settings.get("activePresetId") or (
+                self.settings.get("presets", [{}])[0].get("id", "translate")
+            )
+            self.prewarm_preset(active_id)
+            # Selection actions get their own always-warm standby agy process.
+            self.prewarm_inline()
+            if not self.show_on_start:
+                self._set_webview_memory(low=True)  # started hidden (login): stay lean
+            if self.show_on_start:
+                self.visible = True
+                self._last_shown_at = time.monotonic()
+                force_foreground(
+                    WINDOW_TITLE,
+                    always_on_top=bool(self.settings.get("alwaysOnTop", True)),
+                    hwnd=hwnd,
+                )
+
+        webview.start(_on_started, gui="edgechromium", debug=False)
+
+
+def main() -> None:
+    set_app_user_model_id()
+    # Under launcher.py the launcher holds the single-instance lock and restarts this
+    # process if it crashes; run on its own (python app.py), it takes the lock itself.
+    supervised = "--supervised" in sys.argv
+    lock = SingleInstanceLock()
+    if not supervised and not lock.acquire():
+        if not signal_existing_instance():
+            force_foreground(WINDOW_TITLE, always_on_top=True)
+        sys.exit(0)
+
+    moved = migrate_legacy_data()
+    if moved not in ("none", "present"):
+        log.info("data from Antigravity Quick Chat: %s", moved)
+    retire_legacy_startup(_pythonw_path(), LAUNCHER_PATH)
+
+    show_on_start = "--show" in sys.argv
+    app = FlitApp(show_on_start=show_on_start)
+    try:
+        app.run()
+    finally:
+        app.shutdown()
+        lock.release()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1680 @@
+/* Settings modal styles. Not scoped (the markup is split across settings/*Pane.vue),
+   so every selector is prefixed with .qc-settings (the modal root). */
+.qc-settings.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  padding: 14px;
+}
+
+.qc-settings .modal-card {
+  container-type: inline-size;
+  container-name: settingsmodal;
+  width: 100%;
+  max-width: 720px;
+  height: 540px;
+  max-height: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+  display: flex;
+}
+
+.qc-settings .modal-shell {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Left Navigation Rail */
+.qc-settings .nav-rail {
+  width: 152px;
+  flex-shrink: 0;
+  background: var(--bg-root);
+  border-right: 1px solid var(--border-subtle);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Flit's mark and version at the foot of the rail. */
+.qc-settings .nav-about {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.qc-settings .nav-about-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.qc-settings .nav-about-version {
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qc-settings .nav-brand {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  padding: 0 8px 4px;
+  letter-spacing: 0.01em;
+}
+
+.qc-settings .nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.qc-settings .nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.qc-settings .nav-item svg {
+  flex-shrink: 0;
+}
+
+.qc-settings .nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qc-settings .nav-item.active {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+  box-shadow: var(--specular);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.qc-settings .nav-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Right Content Pane */
+.qc-settings .content-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.qc-settings .pane-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.qc-settings .pane-heading h2 {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.qc-settings .pane-heading p {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.qc-settings .icon-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.qc-settings .icon-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qc-settings .pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+/* Horizontal Entity Selector Strip */
+.qc-settings .chip-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qc-settings .entity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.qc-settings .entity-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.qc-settings .entity-chip.active {
+  background: var(--skin-accent-soft);
+  border-color: var(--skin-accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.qc-settings .entity-chip.add {
+  border-style: dashed;
+  background: transparent;
+  padding: 0 9px;
+}
+
+.qc-settings .entity-chip.add:hover {
+  background: var(--bg-hover);
+}
+
+.qc-settings .tpl-anchor {
+  position: relative;
+}
+
+.qc-settings .tpl-trigger {
+  padding: 0 9px;
+  background: transparent;
+}
+
+.qc-settings .tpl-dropdown {
+  /* Opens under its chip, at the right (main.css qc-pop). */
+  --pop-origin: top right;
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  width: 224px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.qc-settings .tpl-head {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 4px 7px 5px;
+}
+
+.qc-settings .tpl-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.qc-settings .tpl-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qc-settings .tpl-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qc-settings .mini-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.qc-settings .kw-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.qc-settings .act-idx {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  background: var(--bg-kbd);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--skin-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Editor Form */
+.qc-settings .editor-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.qc-settings .two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+@container settingsmodal (max-width: 560px) {
+  .qc-settings .nav-rail {
+    width: 130px;
+    padding: 12px 8px;
+  }
+
+  .qc-settings .pane-header {
+    padding: 11px 12px 9px;
+  }
+
+  .qc-settings .pane-body {
+    padding: 12px 12px 14px;
+  }
+}
+
+@container settingsmodal (max-width: 500px) {
+  .qc-settings .two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.qc-settings .field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qc-settings .field > span,
+.qc-settings .field-head-row > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.qc-settings .field-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.qc-settings .token-helpers {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.qc-settings .token-pill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--skin-accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.qc-settings .token-pill:hover {
+  border-color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.qc-settings .label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qc-settings .field input[type='text'],
+.qc-settings .field input[type='password'],
+.qc-settings .field textarea {
+  width: 100%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+
+.qc-settings .field input:focus,
+.qc-settings .field textarea:focus {
+  border-color: var(--skin-composer-focus);
+}
+
+.qc-settings .field textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.qc-settings .prefix-input {
+  display: flex;
+  align-items: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+
+.qc-settings .prefix-input:focus-within {
+  border-color: var(--skin-composer-focus);
+}
+
+.qc-settings .input-prefix {
+  padding: 0 9px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-root);
+  border-right: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--skin-accent);
+}
+
+.qc-settings .prefix-input input {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+/* Interactive URL Preview */
+.qc-settings .preview-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qc-settings .preview-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qc-settings .preview-cmd-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.qc-settings .preview-cmd-label code {
+  font-family: var(--font-mono);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.qc-settings .preview-test-input {
+  flex: 1;
+  min-width: 80px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.qc-settings .preview-test-input:focus {
+  border-color: var(--skin-composer-focus);
+}
+
+.qc-settings .preview-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .preview-open-btn:hover {
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.qc-settings .preview-url {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+/* Collapsible Advanced Box */
+.qc-settings .adv-box {
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.qc-settings .adv-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 11px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.qc-settings .adv-toggle:hover {
+  color: var(--text-primary);
+}
+
+.qc-settings .adv-toggle svg {
+  transition: transform 0.16s ease;
+}
+
+.qc-settings .adv-toggle svg.rotated {
+  transform: rotate(180deg);
+}
+
+.qc-settings .adv-body {
+  padding: 0 11px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Mode Selector Cards */
+.qc-settings .mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qc-settings .mode-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.qc-settings .mode-card:hover {
+  border-color: var(--border-strong);
+}
+
+.qc-settings .mode-card.active {
+  border-color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+  box-shadow: var(--specular);
+}
+
+.qc-settings .mode-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qc-settings .mode-icon {
+  flex-shrink: 0;
+}
+
+.qc-settings .mode-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qc-settings .mode-card.active .mode-head {
+  color: var(--skin-accent);
+}
+
+.qc-settings .rec-tag {
+  margin-left: auto;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--skin-accent);
+  color: var(--skin-accent-fg);
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .mode-card p {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Cards with a thumbnail on top, like the theme cards (外觀與縮放: the motion levels
+   and the background effects). The thumbnail runs edge to edge; text sits below. */
+.qc-settings .section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qc-settings .section-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .mode-card.has-preview {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.qc-settings .mode-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 10px 9px;
+}
+
+.qc-settings .fx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qc-settings .fx-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.qc-settings .fx-card:hover {
+  border-color: var(--border-strong);
+}
+
+.qc-settings .fx-card.on:not(.muted) {
+  border-color: var(--skin-accent);
+}
+
+.qc-settings .fx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 10px 9px;
+}
+
+.qc-settings .fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qc-settings .fx-head .toggle-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Kept but would not take effect right now (the description says why). */
+.qc-settings .fx-card.muted .toggle-title {
+  color: var(--text-secondary);
+}
+
+.qc-settings .fx-card.muted .switch {
+  opacity: 0.6;
+}
+
+/* Ambience thumbnail: the theme's own scene (ThemeAmbience preview) behind a bubble
+   and the composer, so it reads as the window background. */
+.qc-settings .amb-thumb {
+  position: relative;
+  height: 56px;
+  overflow: hidden;
+  background: var(--bg-root);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qc-settings .amb-thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--skin-glow);
+}
+
+.qc-settings .amb-ui i {
+  position: absolute;
+  z-index: 1;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .amb-ui i:first-child {
+  left: 8%;
+  top: 10px;
+  width: 44%;
+  height: 15px;
+}
+
+.qc-settings .amb-ui i:last-child {
+  left: 6%;
+  right: 6%;
+  bottom: 7px;
+  height: 13px;
+  border-color: var(--border-strong);
+}
+
+@container settingsmodal (max-width: 500px) {
+  .qc-settings .fx-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Icons & Swatches */
+.qc-settings .icon-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 5px;
+}
+
+.qc-settings .icon-choice {
+  height: 29px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.qc-settings .icon-choice:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.qc-settings .swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 6px;
+}
+
+.qc-settings .swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.qc-settings .swatch.selected {
+  border-color: var(--text-primary);
+  transform: scale(1.16);
+}
+
+.qc-settings .editor-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* Draggable selection-action chips */
+.qc-settings .action-bar {
+  position: relative;
+}
+
+.qc-settings .action-bar.sorting,
+.qc-settings .action-bar.sorting .entity-chip {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.qc-settings .chip-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 8px;
+  touch-action: none;
+}
+
+/* Others slide aside while sorting (FLIP move transition). */
+.qc-settings .chip-move-move {
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Landing slot left behind by the lifted chip. */
+.qc-settings .chip-wrap.placeholder > * {
+  visibility: hidden;
+}
+
+.qc-settings .chip-wrap.placeholder::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  border: 1px dashed var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.qc-settings .chip-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: inline-flex;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.qc-settings .chip-ghost .entity-chip {
+  width: 100%;
+  /* Opaque lift: accent tint layered over the elevated surface so chips beneath
+     never show through the translucent active background. */
+  background: linear-gradient(var(--skin-accent-soft), var(--skin-accent-soft)), var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  transform: scale(1.06);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.qc-settings .chip-ghost.settling {
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.qc-settings .chip-ghost.settling .entity-chip {
+  transform: scale(1);
+  box-shadow: none;
+}
+
+.qc-settings .entity-chip.draggable {
+  cursor: grab;
+}
+
+.qc-settings .action-bar.sorting .chip-remove {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qc-settings .chip-move-move,
+  .qc-settings .chip-ghost.settling,
+  .qc-settings .chip-ghost .entity-chip {
+    transition: none;
+  }
+}
+
+.qc-settings .chip-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.12s ease, transform 0.12s ease, color 0.12s ease;
+}
+
+.qc-settings .chip-wrap:hover .chip-remove,
+.qc-settings .chip-remove:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.qc-settings .chip-remove:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.qc-settings .chip-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .delete-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .empty-editor {
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+/* Appearance & Zoom */
+.qc-settings .appearance-body {
+  gap: 15px;
+}
+
+.qc-settings .zoom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .zoom-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qc-settings .zoom-reset-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .zoom-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.qc-settings .zoom-bound {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.qc-settings .zoom-slider {
+  flex: 1;
+  accent-color: var(--skin-accent);
+  cursor: pointer;
+  outline: none;
+}
+
+.qc-settings .zoom-slider:focus-visible {
+  outline: none;
+  filter: drop-shadow(0 0 4px var(--skin-composer-focus));
+}
+
+/* Slash Tools & Plugins UI */
+.qc-settings .subtab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qc-settings .subtab-pills {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.qc-settings .subtab-btn:hover {
+  color: var(--text-primary);
+}
+
+.qc-settings .subtab-btn.active {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.qc-settings .subtab-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .bulk-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qc-settings .tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.qc-settings .tool-switch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.qc-settings .tool-switch-card:hover {
+  border-color: var(--border-strong);
+}
+
+.qc-settings .tool-switch-card.disabled {
+  opacity: 0.55;
+}
+
+.qc-settings .tool-sw-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qc-settings .tool-sw-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.qc-settings .plugins-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qc-settings .entity-chip.muted {
+  opacity: 0.55;
+}
+
+.qc-settings .plugin-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qc-settings .kind-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .kind-switch.full {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 34px;
+  align-items: stretch;
+}
+
+.qc-settings .kind-pill {
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.qc-settings .kind-pill.active {
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.qc-settings .inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qc-settings .toggle-row.compact {
+  padding: 6px 10px;
+}
+
+.qc-settings .switch.sm {
+  width: 30px;
+  height: 17px;
+}
+
+.qc-settings .switch.sm .switch-thumb {
+  width: 11px;
+  height: 11px;
+}
+
+.qc-settings .switch.sm.on .switch-thumb {
+  transform: translateX(13px);
+}
+
+.qc-settings .ext-plugins-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .ext-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qc-settings .ext-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qc-settings .ext-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qc-settings .ext-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.qc-settings .ext-btn:hover {
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.qc-settings .ext-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.qc-settings .ext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qc-settings .ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .ext-row.hasError {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.qc-settings .ext-row-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.qc-settings .ext-runtime {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .ext-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.qc-settings .ext-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qc-settings .ext-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qc-settings .ext-row.hasError .ext-desc {
+  color: var(--danger);
+}
+
+.qc-settings .history-row {
+  margin-top: 10px;
+}
+
+.qc-settings .history-clear-btn {
+  height: 32px;
+  align-self: flex-start;
+}
+
+.qc-settings .history-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.qc-settings .history-clear-btn.armed {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.qc-settings .ext-row.untrusted {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+
+.qc-settings .ext-row.untrusted .ext-desc {
+  color: var(--warning);
+}
+
+.qc-settings .ext-sha {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.qc-settings .ext-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.qc-settings .ext-empty code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--skin-accent);
+}
+
+.qc-settings .zoom-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qc-settings .zoom-preset-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .zoom-preset-btn.active {
+  background: var(--skin-accent-soft);
+  border-color: var(--skin-accent);
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.qc-settings .zoom-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.qc-settings .skin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qc-settings .skin-section-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.qc-settings .skin-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .skin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+/* General Groups */
+.qc-settings .general-layout {
+  gap: 16px;
+}
+
+.qc-settings .settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.qc-settings .group-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--skin-accent);
+  letter-spacing: 0.04em;
+}
+
+.qc-settings .toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qc-settings .toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.qc-settings .toggle-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* A setting that is kept but would not take effect right now (its note says why). */
+.qc-settings .toggle-row.muted .toggle-title {
+  color: var(--text-secondary);
+}
+
+.qc-settings .toggle-row.muted .switch {
+  opacity: 0.6;
+}
+
+.qc-settings .toggle-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.qc-settings .switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-root);
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.16s ease, border-color 0.16s ease;
+  flex-shrink: 0;
+}
+
+.qc-settings .switch.on {
+  background: var(--skin-accent);
+  border-color: var(--skin-accent);
+}
+
+.qc-settings .switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  /* themed: a white thumb vanishes on the light skins' off-state track */
+  background: var(--text-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.qc-settings .switch.on .switch-thumb {
+  transform: translateX(14px);
+  background: var(--skin-accent-fg);
+}
+
+.qc-settings .api-box {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .api-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qc-settings .api-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qc-settings .api-clear-btn {
+  height: 28px;
+  padding: 0 10px;
+}
+
+.qc-settings .hint-error {
+  font-size: 11px;
+  color: var(--danger);
+}
+
+/* Footer */
+.qc-settings .modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.qc-settings .dirty-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.qc-settings .dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--skin-accent);
+}
+
+.qc-settings .footer-btns {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.qc-settings .btn-secondary,
+.qc-settings .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qc-settings .btn-secondary {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.qc-settings .btn-secondary:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qc-settings .btn-primary {
+  background: var(--skin-accent);
+  border: 1px solid var(--skin-accent);
+  color: var(--skin-accent-fg);
+}
+
+.qc-settings .btn-primary:hover {
+  filter: brightness(1.06);
+}

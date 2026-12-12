@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8" />
-<title>Antigravity Quick Chat — Intro</title>
+<title>Flit — Intro</title>
 <!--
   Motion-graphics product intro for the README.
   Every frame is a pure function of time: render(t) sets all styles,
@@ -38,6 +38,7 @@
   #vignette { position: absolute; inset: 0; background: radial-gradient(90% 90% at 50% 50%, transparent 55%, rgba(0,0,0,.55)); pointer-events: none; }
 
   /* ---------- typography ---------- */
+  .h-hero { font-family: var(--display); font-weight: 800; font-size: 104px; letter-spacing: -3px; line-height: 1; white-space: nowrap; }
   .h-xl { font-family: var(--display); font-weight: 700; font-size: 64px; letter-spacing: -1.5px; white-space: nowrap; }
   .h-lg { font-family: var(--display); font-weight: 700; font-size: 50px; letter-spacing: -1px; white-space: nowrap; }
   .h-md { font-family: var(--display); font-weight: 600; font-size: 30px; white-space: nowrap; }
@@ -68,7 +69,7 @@
   .chip .strike { position: absolute; left: 10px; right: 10px; top: 50%; height: 3px; border-radius: 2px; background: #f87171; transform-origin: left center; transform: scaleX(0); }
   .arrow { font: 400 26px var(--sans); color: #65728a; }
 
-  /* ---------- Quick Chat window mock ---------- */
+  /* ---------- Flit window mock ---------- */
   .qc {
     --bg-root: #140e16; --bg-surface: #1c1420; --bg-elevated: #261b2c; --bg-user: #2c1d32;
     --border: rgba(249,168,212,.12); --border-strong: rgba(249,168,212,.24);
@@ -90,6 +91,7 @@
   .model { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--bg-surface); border: 1px solid var(--border); font: 600 13px var(--sans); color: var(--tx1); }
   .model i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 8px #4ade80; }
   .model b { color: #4ade80; font-weight: 700; }
+  .model .eff { font: 600 11px var(--sans); padding: 1px 6px; border-radius: 5px; background: var(--acc-soft); color: var(--acc); white-space: nowrap; flex-shrink: 0; }
   .hicons { display: flex; gap: 6px; margin-left: 8px; }
   .hicons span { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--tx2); }
   .hicons span.on { background: var(--acc-soft); color: var(--acc); }
@@ -189,6 +191,29 @@
   .tool .res { font: 700 44px var(--display); color: var(--tx1); margin-top: 4px; letter-spacing: -.5px; }
   .tool .res em { font-style: normal; color: var(--acc); }
 
+  /* ---------- window switcher scene (mirrors WindowSwitcherList.vue) ---------- */
+  #win4 { width: 640px; }
+  #win4 .qc-body { height: 300px; padding: 14px 16px 10px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .ws { border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--border-strong); padding: 6px; box-shadow: 0 16px 36px rgba(0,0,0,.35); }
+  .wr { display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 10px; border-radius: 9px; font: 14px var(--sans); color: var(--tx2); overflow: hidden; }
+  .wr.on { background: var(--acc-soft); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .wr .ic { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; font: 700 12px var(--sans); color: #fff; flex: none; }
+  .wr .tt { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--tx1); font-weight: 500; }
+  .wr .tt mark { background: transparent; color: inherit; border-radius: 3px; }
+  .wr .tt mark.m { color: var(--acc); font-weight: 700; }
+  .wr .ex { font: 11px var(--mono); color: var(--tx2); padding: 2px 7px; border-radius: 5px; background: var(--bg-elevated); white-space: nowrap; flex-shrink: 0; }
+  .wr .ex.hit { color: var(--acc); }
+  .wr kbd, .wsf kbd { font: 600 11px var(--mono); min-width: 20px; text-align: center; padding: 2px 5px; border-radius: 5px; background: var(--kbd); border: 1px solid var(--border); color: var(--tx2); white-space: nowrap; flex-shrink: 0; }
+  .wsf { display: flex; align-items: center; gap: 14px; margin: 6px 4px 0; padding: 7px 8px 2px; border-top: 1px solid var(--border); font: 600 12px var(--sans); color: var(--tx3); white-space: nowrap; }
+  .wsf span { display: inline-flex; align-items: center; gap: 4px; }
+  /* the window Flit switches to (a made-up editor) */
+  #appwin { width: 760px; border-radius: 14px; background: #1e1f24; box-shadow: 0 40px 90px rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.08); }
+  #appwin .bar { height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 14px 14px 0 0; background: #2a2b31; font: 600 13px var(--sans); color: #c9cbd3; }
+  #appwin .bar .ic { width: 18px; height: 18px; border-radius: 5px; background: linear-gradient(135deg, #60a5fa, #2563eb); }
+  #appwin .code { padding: 22px 26px 26px; }
+  #appwin .ln { height: 11px; border-radius: 4px; margin: 0 0 14px; }
+  #appfocus { position: absolute; inset: -4px; border-radius: 17px; border: 3px solid #60a5fa; opacity: 0; }
+
   /* ---------- cursor ---------- */
   #cursor { width: 26px; height: 26px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.45)); }
 
@@ -213,6 +238,8 @@
   .meter i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #34d399, #4ade80); }
   .wave { display: flex; align-items: center; gap: 5px; height: 54px; }
   .wave i { width: 7px; border-radius: 4px; background: linear-gradient(180deg, #f9a8d4, #c4b5fd); }
+  .engs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .engs span { font: 600 12px var(--sans); padding: 3px 8px; border-radius: 7px; background: rgba(148,163,184,.13); color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }
 
   /* ---------- outro ---------- */
   .url-pill { font: 500 18px var(--mono); color: #cbd5e1; padding: 10px 20px; border-radius: 12px; background: rgba(148,163,184,.08); border: 1px solid rgba(148,163,184,.18); white-space: nowrap; transform: translateX(-50%); }
@@ -226,26 +253,31 @@
   <div id="grid"></div>
 
   <!-- ===== S1 intro ===== -->
-  <div class="abs center" id="s1logo" style="width:132px;height:132px;margin:-150px 0 0 -66px">
-    <svg viewBox="0 0 128 128" width="132" height="132">
+  <div class="abs center" id="s1logo" style="width:150px;height:150px;margin:-178px 0 0 -75px">
+    <svg viewBox="0 0 256 256" width="150" height="150">
       <defs>
-        <linearGradient id="lbg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1d2030"/><stop offset="100%" stop-color="#0c0d14"/></linearGradient>
-        <radialGradient id="lg1" cx="25%" cy="20%" r="60%"><stop offset="0%" stop-color="#60a5fa" stop-opacity=".45"/><stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/></radialGradient>
-        <radialGradient id="lg2" cx="80%" cy="82%" r="55%"><stop offset="0%" stop-color="#f472b6" stop-opacity=".38"/><stop offset="100%" stop-color="#f472b6" stop-opacity="0"/></radialGradient>
+        <linearGradient id="fmTile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a3478"/><stop offset=".55" stop-color="#191a3d"/><stop offset="1" stop-color="#2a1538"/></linearGradient>
+        <radialGradient id="fmBlue" cx=".22" cy=".18" r=".7"><stop offset="0" stop-color="#5b8cff" stop-opacity=".75"/><stop offset="1" stop-color="#5b8cff" stop-opacity="0"/></radialGradient>
+        <radialGradient id="fmPink" cx=".86" cy=".9" r=".62"><stop offset="0" stop-color="#f064b4" stop-opacity=".62"/><stop offset="1" stop-color="#f064b4" stop-opacity="0"/></radialGradient>
+        <linearGradient id="fmBubble" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e4e8ff"/></linearGradient>
+        <linearGradient id="fmTrail" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+        <linearGradient id="fmSpark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f7dff"/><stop offset="1" stop-color="#a855f7"/></linearGradient>
+        <filter id="fmShadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#090b1f" flood-opacity=".45"/></filter>
       </defs>
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lbg)"/>
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg1)"/>
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg2)"/>
-      <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="2"/>
-      <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity=".96"/>
-      <path id="star1" d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
-      <path id="star2" d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmTile)"/>
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmBlue)"/>
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmPink)"/>
+      <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="3"/>
+      <path id="trail1" d="M38 164 L80 124" stroke="url(#fmTrail)" stroke-width="8" stroke-linecap="round" opacity=".6"/>
+      <path filter="url(#fmShadow)" fill="url(#fmBubble)" d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134 C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
+      <path id="star1" fill="url(#fmSpark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
+      <path id="star2" fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
     </svg>
   </div>
-  <div class="abs h-xl" id="s1title" style="left:0;right:0;top:390px;text-align:center">
-    <span class="word">Antigravity</span> <span class="word">Quick</span> <span class="word grad">Chat</span>
+  <div class="abs h-hero" id="s1title" style="left:0;right:0;top:372px;text-align:center">
+    <span class="word grad">Flit</span>
   </div>
-  <div class="abs h-md muted" id="s1sub" style="left:0;right:0;top:478px;text-align:center;font-weight:500">Windows 上隨叫隨到的 AI 懸浮小窗</div>
+  <div class="abs h-md muted" id="s1sub" style="left:0;right:0;top:500px;text-align:center;font-weight:500">Windows 上隨叫隨到的 AI 助手</div>
 
   <!-- ===== S2 problem ===== -->
   <div class="abs h-lg" id="s2a" style="left:0;right:0;top:220px;text-align:center">只是想查一個單字，</div>
@@ -253,7 +285,7 @@
     <span class="chip" id="c1">切換視窗<i class="strike"></i></span><span class="arrow" id="a1">→</span>
     <span class="chip" id="c2">開新對話<i class="strike"></i></span><span class="arrow" id="a2">→</span>
     <span class="chip" id="c3">等它載入<i class="strike"></i></span><span class="arrow" id="a3">→</span>
-    <span class="chip" id="c4">側邊欄塞滿紀錄<i class="strike"></i></span>
+    <span class="chip" id="c4">再複製貼回去<i class="strike"></i></span>
   </div>
   <div class="abs h-xl" id="s2b" style="left:0;right:0;top:300px;text-align:center">現在，只要 <span class="grad">一個熱鍵</span>。</div>
 
@@ -268,7 +300,7 @@
       <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
       <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
       <div class="sp"></div>
-      <div class="model"><i></i>G4 Hydrogen <b id="w1pct">78%</b></div>
+      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
       <div class="hicons">
         <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.7-.7 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1a1.6 1.6 0 0 1 1.6-1.7h2A5.6 5.6 0 0 0 22 11.1C22 6.1 17.5 2 12 2"/></svg></span>
         <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
@@ -288,10 +320,10 @@
     <div class="qc-comp" id="w1comp">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--tx3)"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
       <span class="typed" id="w1typed"></span><span class="caret" id="w1caret"></span>
-      <span class="ph" id="w1ph">在「翻譯」快速提問，或 Ctrl+V 貼上截圖…</span>
+      <span class="ph" id="w1ph">在「翻譯」提問，輸入 / 開啟快捷網址與擴充工具…</span>
       <span class="send" id="w1send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
     </div>
-    <div class="qc-foot"><i></i>快取就緒 <kbd>Alt</kbd><kbd>Space</kbd><span class="r">複製 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> ｜ 朗讀 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> ｜ 隱藏 <kbd>Esc</kbd></span></div>
+    <div class="qc-foot"><i></i>Flit <kbd>Alt</kbd><kbd>Space</kbd><span class="r">複製 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> | 朗讀 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> | 隱藏 <kbd>Esc</kbd> | 快捷鍵 <kbd>F1</kbd></span></div>
   </div>
 
   <div class="abs cap" id="cap1" style="left:640px;top:648px"><span class="num">1</span><span class="t">全域熱鍵秒開秒收 <em>・ 查詢結果即時成卡</em></span></div>
@@ -332,7 +364,7 @@
       <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
       <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
       <div class="sp"></div>
-      <div class="model"><i></i><b>78%</b></div>
+      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
     </div>
     <div class="qc-body">
       <div class="pal" id="pal">
@@ -360,12 +392,58 @@
   </div>
   <div class="abs cap" id="cap4" style="left:640px;top:648px"><span class="num">3</span><span class="t">輸入 / 指令面板 <em>・ 快捷網址＋15 種離線工具，不耗額度</em></span></div>
 
-  <!-- ===== S5 themes ===== -->
+  <!-- ===== S6 Alt+W window switcher (made-up windows) ===== -->
+  <div class="abs center keys" id="k4">
+    <div class="kc">Alt</div><span class="plus">+</span><div class="kc">W</div>
+  </div>
+  <div class="abs" id="appwin" style="left:260px;top:118px">
+    <div class="bar"><span class="ic"></span>README.md — flit — Visual Studio Code</div>
+    <div class="code">
+      <div class="ln" style="width:38%;background:#c084fc"></div>
+      <div class="ln" style="width:72%;background:#475569"></div>
+      <div class="ln" style="width:56%;background:#60a5fa"></div>
+      <div class="ln" style="width:64%;background:#475569"></div>
+      <div class="ln" style="width:30%;background:#4ade80"></div>
+      <div class="ln" style="width:80%;background:#475569"></div>
+      <div class="ln" style="width:47%;background:#f9a8d4"></div>
+      <div class="ln" style="width:68%;background:#475569"></div>
+      <div class="ln" style="width:41%;background:#60a5fa"></div>
+      <div class="ln" style="width:58%;background:#475569"></div>
+    </div>
+    <i id="appfocus"></i>
+  </div>
+  <div class="qc" id="win4" style="left:320px;top:40px">
+    <div class="qc-head">
+      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>翻譯</div>
+      <div class="sp"></div>
+      <div class="model"><i></i>Claude Sonnet <span class="eff">Claude</span></div>
+    </div>
+    <div class="qc-body">
+      <div class="ws" id="ws">
+        <div class="wr" id="wr0"><span class="ic" style="background:linear-gradient(135deg,#60a5fa,#2563eb)">&lt;/&gt;</span><span class="tt">README.md — flit — Visual Studio <mark class="m" id="wsHit"></mark><span id="wsRest">Code</span></span><span class="ex" id="wsExe">Code</span><kbd>1</kbd></div>
+        <div class="wr" id="wr1"><span class="ic" style="background:linear-gradient(135deg,#34d399,#0ea5e9)">e</span><span class="tt">Pull requests — 瀏覽器</span><span class="ex">msedge</span><kbd>2</kbd></div>
+        <div class="wr" id="wr2"><span class="ic" style="background:linear-gradient(135deg,#a78bfa,#7c3aed)">#</span><span class="tt">#dev-team — 團隊聊天</span><span class="ex">chat</span><kbd>3</kbd></div>
+        <div class="wr" id="wr3"><span class="ic" style="background:linear-gradient(135deg,#fbbf24,#f97316)">週</span><span class="tt">週報 2026-W50 — 筆記</span><span class="ex">notes</span><kbd>4</kbd></div>
+        <div class="wr" id="wr4"><span class="ic" style="background:linear-gradient(135deg,#facc15,#eab308)">▤</span><span class="tt">下載 — 檔案總管</span><span class="ex">explorer</span><kbd>5</kbd></div>
+        <div class="wsf"><span><kbd>↵</kbd>切換</span><span><kbd>Ctrl</kbd><kbd>↵</kbd>切過去並貼上</span><span><kbd>Shift</kbd><kbd>↵</kbd>拉到這個螢幕</span><span><kbd>Alt</kbd><kbd>1–9</kbd>直選</span></div>
+      </div>
+    </div>
+    <div class="qc-comp">
+      <span class="typed" id="w4typed"></span><span class="caret" id="w4caret"></span>
+      <span class="send" id="w4send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span>
+    </div>
+    <div style="height:14px"></div>
+  </div>
+  <div class="abs keys sm" id="k5" style="left:0;top:0"><div class="kc wide">Enter</div></div>
+  <div class="abs cap" id="cap5" style="left:640px;top:648px"><span class="num">4</span><span class="t">Alt+W 打字切換視窗 <em>・ 標題、程式名稱都找得到</em></span></div>
+
+  <!-- ===== S7 themes ===== -->
   <div class="abs" id="tname" style="right:760px;top:330px;width:420px">
     <div class="n" id="tn">午夜藍調</div>
     <div class="s" id="ts">沉穩冷冽・極簡深色</div>
     <div class="swatches" id="sw"></div>
-    <div id="tcount">01 / 12</div>
+    <div id="tcount">01 / 18</div>
   </div>
   <div class="qc" id="win2" style="left:580px;top:150px">
     <div class="qc-head">
@@ -373,7 +451,7 @@
       <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/></svg>閒聊</div>
       <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>程式快問</div>
       <div class="sp"></div>
-      <div class="model"><i></i><b>78%</b></div>
+      <div class="model"><i></i>G4 Hydrogen <span class="eff">Low</span></div>
     </div>
     <div class="qc-body">
       <div class="ubub">serendipity</div>
@@ -387,29 +465,30 @@
     <div class="qc-comp"><span class="ph" style="left:16px">在「翻譯」快速提問…</span><span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7M12 19V5"/></svg></span></div>
     <div style="height:14px"></div>
   </div>
-  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">4</span><span class="t">12 套暗／亮風格 <em>・ 點擊即時預覽，聯動 Win11 圓角邊框</em></span></div>
+  <div class="abs cap" id="cap3" style="left:640px;top:648px"><span class="num">5</span><span class="t">18 套暗色與亮色風格 <em>・ 點擊即時預覽，可開毛玻璃</em></span></div>
 
   <!-- ===== S6 features ===== -->
-  <div class="abs h-lg" id="s6h" style="left:0;right:0;top:120px;text-align:center">輕巧、安靜，<span class="grad">沿用你的 Antigravity 額度</span></div>
-  <div class="abs fcard" id="f1" style="left:62px;top:262px"><div class="big grad" id="f1n">0</div><div class="lbl">本機 Port</div><div class="sub">單檔前端嵌入 WebView2</div></div>
-  <div class="abs fcard" id="f2" style="left:352px;top:262px"><div class="big" id="f2n" style="color:#93c5fd">≈0%</div><div class="lbl">待機 CPU</div><div class="sub">閒置自動回收 agy 程序</div></div>
-  <div class="abs fcard" id="f3" style="left:642px;top:262px"><div class="big" id="f3n" style="color:#4ade80">78%</div><div class="lbl">額度即時監控</div><div class="meter"><i id="f3m"></i></div><div class="sub">5 小時／每週剩餘比例</div></div>
+  <div class="abs h-lg" id="s6h" style="left:0;right:0;top:120px;text-align:center">輕巧、安靜，<span class="grad">接上你已有的 AI</span></div>
+  <div class="abs fcard" id="f1" style="left:62px;top:262px"><div class="big grad" id="f1n">5</div><div class="lbl">種 AI 引擎</div><div class="engs"><span>Antigravity</span><span>Claude Code</span><span>Codex</span><span>API 金鑰</span></div></div>
+  <div class="abs fcard" id="f2" style="left:352px;top:262px"><div class="big" id="f2n" style="color:#93c5fd">≈0%</div><div class="lbl">待機 CPU</div><div class="sub">閒置自動回收背景程序</div></div>
+  <div class="abs fcard" id="f3" style="left:642px;top:262px"><div class="big" id="f3n" style="color:#4ade80">0</div><div class="lbl">本機 Port</div><div class="sub">不開任何伺服器</div></div>
   <div class="abs fcard" id="f4" style="left:932px;top:262px"><div class="wave" id="wave"></div><div class="lbl">神經網路語音</div><div class="sub">單字自動發音・0.75x 慢速</div></div>
 
   <!-- ===== S7 outro ===== -->
   <div class="abs center keys" id="k3"><div class="kc" id="k3a">Esc</div></div>
-  <div class="abs center" id="s7logo" style="width:112px;height:112px;margin:-176px 0 0 -56px">
-    <svg viewBox="0 0 128 128" width="112" height="112">
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lbg)"/>
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg1)"/>
-      <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#lg2)"/>
-      <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="2"/>
-      <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity=".96"/>
-      <path d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
-      <path d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+  <div class="abs center" id="s7logo" style="width:120px;height:120px;margin:-196px 0 0 -60px">
+    <svg viewBox="0 0 256 256" width="120" height="120">
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmTile)"/>
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmBlue)"/>
+      <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#fmPink)"/>
+      <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="3"/>
+      <path d="M38 164 L80 124" stroke="url(#fmTrail)" stroke-width="8" stroke-linecap="round" opacity=".6"/>
+      <path filter="url(#fmShadow)" fill="url(#fmBubble)" d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134 C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
+      <path fill="url(#fmSpark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
+      <path fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
     </svg>
   </div>
-  <div class="abs h-xl" id="s7t" style="left:0;right:0;top:330px;text-align:center">Antigravity Quick <span class="grad">Chat</span></div>
+  <div class="abs h-hero" id="s7t" style="left:0;right:0;top:318px;text-align:center;font-size:88px"><span class="grad">Flit</span></div>
   <div class="abs" id="s7k" style="left:0;right:0;top:428px;display:flex;justify-content:center;align-items:center;gap:14px">
     <div class="keys sm" style="transform:none"><div class="kc">Alt</div><span class="plus">+</span><div class="kc wide">Space</div></div>
     <span class="h-md muted" style="font-weight:500;font-size:26px">隨叫隨到，用完即走。</span>
@@ -459,21 +538,29 @@ function ringPulse(el, t, at, dur = .9) {
 }
 
 /* ============ themes ============ */
+// The 18 skins, colours copied from app/ui_src/src/styles/main.css (9 dark, then 9 light).
 const THEMES = [
-  ['午夜藍調', '沉穩冷冽・極簡深色', { root: '#0e1117', surf: '#141923', elev: '#1b2230', user: '#1c2436', b: 'rgba(148,163,184,.11)', bs: 'rgba(148,163,184,.22)', t1: '#eef2f8', t2: '#9aa7bd', t3: '#65728a', a: '#60a5fa', a2: '#818cf8' }],
-  ['夜櫻微醺', '暮紫深空・微光粉櫻', { root: '#140e16', surf: '#1c1420', elev: '#261b2c', user: '#2c1d32', b: 'rgba(249,168,212,.12)', bs: 'rgba(249,168,212,.24)', t1: '#faf0f6', t2: '#bfa3b6', t3: '#82677a', a: '#f472b6', a2: '#fda4af' }],
-  ['賽博龐克', '霓虹青紫・夜城電馭', { root: '#090912', surf: '#10101e', elev: '#17172b', user: '#1a1a33', b: 'rgba(0,240,255,.12)', bs: 'rgba(0,240,255,.26)', t1: '#eef9ff', t2: '#93a9c4', t3: '#5d6b85', a: '#00f0ff', a2: '#ff2a85' }],
-  ['抹茶靜謐', '森墨護眼・翡翠柔光', { root: '#0e1411', surf: '#141c18', elev: '#1c2721', user: '#1f2c25', b: 'rgba(134,239,172,.11)', bs: 'rgba(134,239,172,.22)', t1: '#ecf5ef', t2: '#9fb5a7', t3: '#66796d', a: '#4ade80', a2: '#2dd4bf' }],
-  ['焦糖拿鐵', '暖烘深焙・琥珀微金', { root: '#14100e', surf: '#1d1714', elev: '#28201b', user: '#2e241e', b: 'rgba(251,191,36,.11)', bs: 'rgba(251,191,36,.22)', t1: '#f7efe8', t2: '#bba795', t3: '#7f6b5c', a: '#f59e0b', a2: '#fb923c' }],
-  ['深海極光', '極夜靛海・青紫極光', { root: '#0a0f18', surf: '#101827', elev: '#172236', user: '#18253a', b: 'rgba(45,212,191,.12)', bs: 'rgba(45,212,191,.24)', t1: '#ecf8f9', t2: '#94adb8', t3: '#5f7684', a: '#2dd4bf', a2: '#818cf8' }],
-  ['春櫻粉白', '柔和花瓣・清透淺粉', { root: '#fff7fa', surf: '#ffffff', elev: '#fceef4', user: '#fbe3ee', b: 'rgba(236,72,153,.12)', bs: 'rgba(236,72,153,.24)', t1: '#2c1622', t2: '#7a5468', t3: '#a88598', a: '#ec4899', a2: '#f472b6' }],
-  ['北歐純白', '極淨紙感・俐落鈷藍', { root: '#f7f8fa', surf: '#ffffff', elev: '#eff1f5', user: '#e8edf6', b: 'rgba(15,23,42,.08)', bs: 'rgba(15,23,42,.16)', t1: '#111827', t2: '#4b5563', t3: '#9ca3af', a: '#2563eb', a2: '#60a5fa' }],
-  ['奶霜燕麥', '溫潤米紙・暖陶閱讀', { root: '#faf6f0', surf: '#fffdf9', elev: '#f3ece2', user: '#efe5d6', b: 'rgba(120,80,30,.1)', bs: 'rgba(120,80,30,.2)', t1: '#291e14', t2: '#6b5845', t3: '#a08c78', a: '#d97706', a2: '#f59e0b' }],
-  ['晴空薄荷', '清新透氣・薄荷微涼', { root: '#f4fbf8', surf: '#ffffff', elev: '#e7f6f0', user: '#dcf2e9', b: 'rgba(13,148,136,.12)', bs: 'rgba(13,148,136,.24)', t1: '#102620', t2: '#47665c', t3: '#86a198', a: '#0d9488', a2: '#34d399' }],
-  ['薰衣草霧', '夢幻淡紫・柔霧靜心', { root: '#f8f6fe', surf: '#ffffff', elev: '#efeafd', user: '#e8e0fc', b: 'rgba(124,58,237,.11)', bs: 'rgba(124,58,237,.22)', t1: '#1f1636', t2: '#5b4e7a', t3: '#9a8fb5', a: '#7c3aed', a2: '#a78bfa' }],
-  ['日落暖橘', '黃昏餘暉・活力暖橘', { root: '#fff8f4', surf: '#ffffff', elev: '#fdeee5', user: '#fce3d4', b: 'rgba(234,88,12,.12)', bs: 'rgba(234,88,12,.24)', t1: '#2d180e', t2: '#7a5440', t3: '#b08b76', a: '#ea580c', a2: '#fb923c' }],
+  ['午夜藍調', '沉穩冷冽・極簡深色', { root: '#0e1117', surf: '#141923', elev: '#1b2230', user: '#1c2436', b: 'rgba(148, 163, 184, 0.11)', bs: 'rgba(148, 163, 184, 0.22)', t1: '#eef2f8', t2: '#9aa7bd', t3: '#65728a', a: '#60a5fa', a2: '#818cf8' }],
+  ['夜櫻微醺', '暮紫深空・微光粉櫻', { root: '#140e16', surf: '#1c1420', elev: '#261b2c', user: '#2c1d32', b: 'rgba(249, 168, 212, 0.12)', bs: 'rgba(249, 168, 212, 0.24)', t1: '#faf0f6', t2: '#bfa3b6', t3: '#82677a', a: '#f472b6', a2: '#fda4af' }],
+  ['賽博龐克', '霓虹青紫・夜城電馭', { root: '#090912', surf: '#10101e', elev: '#17172b', user: '#161830', b: 'rgba(0, 240, 255, 0.15)', bs: 'rgba(0, 240, 255, 0.3)', t1: '#eef9ff', t2: '#8ea7c4', t3: '#566785', a: '#00f0ff', a2: '#ff2a85' }],
+  ['抹茶靜謐', '森墨護眼・翡翠柔光', { root: '#0e1411', surf: '#141c18', elev: '#1c2721', user: '#1b2821', b: 'rgba(134, 239, 172, 0.11)', bs: 'rgba(134, 239, 172, 0.22)', t1: '#ecf5ef', t2: '#98b3a1', t3: '#607a6a', a: '#4ade80', a2: '#2dd4bf' }],
+  ['焦糖拿鐵', '暖烘深焙・琥珀微金', { root: '#14100e', surf: '#1d1714', elev: '#28201b', user: '#2c221b', b: 'rgba(251, 191, 36, 0.12)', bs: 'rgba(251, 191, 36, 0.24)', t1: '#f7efe8', t2: '#bfa999', t3: '#826f61', a: '#f59e0b', a2: '#fb923c' }],
+  ['深海極光', '極夜靛海・青紫極光', { root: '#0a0f18', surf: '#101827', elev: '#172236', user: '#17263b', b: 'rgba(94, 234, 212, 0.12)', bs: 'rgba(94, 234, 212, 0.24)', t1: '#ecf8f9', t2: '#92b2c0', t3: '#587688', a: '#2dd4bf', a2: '#818cf8' }],
+  ['純黑極簡', 'OLED 純黑・黑白單色', { root: '#000000', surf: '#0a0a0a', elev: '#141414', user: '#1a1a1a', b: 'rgba(255, 255, 255, 0.1)', bs: 'rgba(255, 255, 255, 0.2)', t1: '#f5f5f5', t2: '#a3a3a3', t3: '#6e6e6e', a: '#f0f0f0', a2: '#9ca3af' }],
+  ['復古終端', '磷光綠字・等寬字型', { root: '#040904', surf: '#071009', elev: '#0c190f', user: '#0f2113', b: 'rgba(74, 246, 38, 0.16)', bs: 'rgba(74, 246, 38, 0.32)', t1: '#b9f6a8', t2: '#74cf5e', t3: '#458a39', a: '#4af626', a2: '#ffb000' }],
+  ['酒紅絲絨', '勃艮第紅・金色點綴', { root: '#13090c', surf: '#1b0e12', elev: '#26141a', user: '#2e171f', b: 'rgba(251, 113, 133, 0.13)', bs: 'rgba(251, 113, 133, 0.25)', t1: '#f8ecea', t2: '#c9a3a8', t3: '#8c646b', a: '#f43f5e', a2: '#e8b04b' }],
+  ['春櫻粉白', '柔和花瓣・清透淺粉', { root: '#fff7fa', surf: '#ffffff', elev: '#fceef4', user: '#fde8f1', b: 'rgba(219, 39, 119, 0.13)', bs: 'rgba(219, 39, 119, 0.24)', t1: '#2c1622', t2: '#754c62', t3: '#a67c92', a: '#ec4899', a2: '#f472b6' }],
+  ['北歐純白', '極淨紙感・俐落鈷藍', { root: '#f7f8fa', surf: '#ffffff', elev: '#eff1f5', user: '#eaf0fb', b: 'rgba(15, 23, 42, 0.09)', bs: 'rgba(15, 23, 42, 0.16)', t1: '#111827', t2: '#4b5563', t3: '#8b95a5', a: '#2563eb', a2: '#60a5fa' }],
+  ['奶霜燕麥', '溫潤米紙・暖陶閱讀', { root: '#faf6f0', surf: '#fffdf9', elev: '#f3ece2', user: '#f4e6d4', b: 'rgba(146, 64, 14, 0.12)', bs: 'rgba(146, 64, 14, 0.22)', t1: '#291e14', t2: '#6b5644', t3: '#9e8772', a: '#d97706', a2: '#f59e0b' }],
+  ['晴空薄荷', '冰川清透・湖水薄荷', { root: '#f4fbf8', surf: '#ffffff', elev: '#e7f6f0', user: '#dff4ec', b: 'rgba(13, 148, 136, 0.13)', bs: 'rgba(13, 148, 136, 0.24)', t1: '#102620', t2: '#43695f', t3: '#789c92', a: '#0d9488', a2: '#34d399' }],
+  ['薰衣草霧', '淡紫晨霧・溫柔鳶尾', { root: '#f8f6fe', surf: '#ffffff', elev: '#efeafd', user: '#eae2fc', b: 'rgba(124, 58, 237, 0.13)', bs: 'rgba(124, 58, 237, 0.24)', t1: '#1f1636', t2: '#5c4e7e', t3: '#8f82ae', a: '#7c3aed', a2: '#a78bfa' }],
+  ['日落暖橘', '柔杏暖白・蜜桃珊瑚', { root: '#fff8f4', surf: '#ffffff', elev: '#fdeee5', user: '#fce5d6', b: 'rgba(234, 88, 12, 0.13)', bs: 'rgba(234, 88, 12, 0.24)', t1: '#2d180e', t2: '#7a4f3a', t3: '#ac806a', a: '#ea580c', a2: '#fb923c' }],
+  ['紙本墨韻', '宣紙墨字・朱印襯線', { root: '#f2eee6', surf: '#faf8f3', elev: '#ece6da', user: '#e8e1d3', b: 'rgba(40, 30, 20, 0.14)', bs: 'rgba(40, 30, 20, 0.27)', t1: '#1f1c18', t2: '#57504a', t3: '#8a8075', a: '#b42318', a2: '#1f1c18' }],
+  ['高對比', '純白純黑・清晰易讀', { root: '#ffffff', surf: '#ffffff', elev: '#f1f1f1', user: '#e7edfb', b: 'rgba(0, 0, 0, 0.3)', bs: 'rgba(0, 0, 0, 0.6)', t1: '#000000', t2: '#1f1f1f', t3: '#474747', a: '#0039b3', a2: '#000000' }],
+  ['莫蘭迪', '低飽和灰・霧感柔和', { root: '#eeebe7', surf: '#f7f5f2', elev: '#e7e2dc', user: '#e3dcd8', b: 'rgba(98, 90, 85, 0.14)', bs: 'rgba(98, 90, 85, 0.26)', t1: '#3a3633', t2: '#6b6560', t3: '#857d76', a: '#566985', a2: '#b08c8c' }],
 ];
 const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const DARK_COUNT = 9;
 function applyTheme(el, th) {
   const v = th[2], s = el.style;
   s.setProperty('--bg-root', v.root); s.setProperty('--bg-surface', v.surf); s.setProperty('--bg-elevated', v.elev);
@@ -499,7 +586,9 @@ function measure() {
 /* ============ timeline (seconds) ============ */
 // Scene lengths and cue offsets. build_audio.py rewrites timeline.js so the
 // scenes stretch to fit the narration; these defaults apply without it.
-const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 9.2, 4.4, 3.6, 3.4, 3.9], cues: { s2b: 2.5, s4b: 5.4 } }, window.TIMELINE || {});
+const TL = Object.assign({ scenes: [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 4.4, 3.4, 3.9], cues: { s2b: 2.5, s4b: 5.4 } }, window.TIMELINE || {});
+// Seconds each skin shows in the theme scene; build_audio.py uses the same formula for its ticks.
+const themeStep = len => clamp((len - 1.1) / 18, .15, .23);
 const CUE = TL.cues;
 const T = {};
 let DURATION = 0;
@@ -518,9 +607,13 @@ function render(t) {
     const [a, b] = T.s1;
     const pl = spring(prog(t, a + .1, 1.0));
     const out = eIn(prog(t, b - .4, .4));
-    set($('s1logo'), { o: clamp(pl * 3) * (1 - out), s: lerp(.4, 1, pl) * (1 - out * .15), y: -out * 30, r: (1 - pl) * -12, blur: out * 10 });
-    const st = prog(t, a + .25, 1.6);
-    $('star1').style.transform = `rotate(${(st * 90).toFixed(1)}deg)`; $('star1').style.transformOrigin = '64px 60px';
+    set($('s1logo'), { o: clamp(pl * 3) * (1 - out), s: lerp(.4, 1, pl) * (1 - out * .15), x: (1 - pl) * -70, y: (1 - pl) * 50 - out * 30, r: (1 - pl) * -12, blur: out * 10 });
+    const st = eOut(prog(t, a + .35, 1.4));
+    $('star1').style.transformOrigin = '148px 104px'; $('star1').style.transform = `rotate(${(st * 90).toFixed(1)}deg)`;
+    const tw = Math.sin(Math.PI * prog(t, a + .9, .6));
+    $('star2').style.transformOrigin = '180px 79px'; $('star2').style.transform = `scale(${(1 + tw * .45).toFixed(3)})`;
+    const tr = eOut(prog(t, a + .15, .7));
+    $('trail1').style.strokeDasharray = '58'; $('trail1').style.strokeDashoffset = ((1 - tr) * 58).toFixed(1);
     const words = $('s1title').querySelectorAll('.word');
     words.forEach((w, i) => rise(w, t, a + .55 + i * .12, b - .4, { dy: 40 }));
     $('s1title').style.visibility = t < b ? 'visible' : 'hidden';
@@ -681,12 +774,53 @@ function render(t) {
     rise($('cap4'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S6: theme cycler ---- */
+  /* ---- S6: Alt+W window switcher ---- */
   {
     const [a, b] = T.s6;
+    // keycaps, then they drop away like the Alt+Space ones
+    const kin = spring(prog(t, a, .6)), kout = eInOut(prog(t, a + .95, .45));
+    set($('k4'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .55, kout), y: lerp(0, 270, kout), base: 'translate(-50%,-50%)' });
+    const k4 = $('k4').querySelectorAll('.kc');
+    press(k4[0], t, a + .45); press(k4[1], t, a + .53);
+    // the editor sits behind Flit, then comes to the front after Enter
+    const tSwitch = a + 2.95;
+    const ai = eOut5(prog(t, a + .1, .7)), sw2 = eOut5(prog(t, tSwitch, .55)), ao = eInOut(prog(t, b - .45, .4));
+    set($('appwin'), { o: lerp(.42, 1, sw2) * ai * (1 - ao), x: lerp(-150, 0, sw2), y: lerp(70, 40, sw2) + (1 - ai) * 30 - ao * 30, s: lerp(.86, 1, sw2) * lerp(1, .94, ao), blur: (1 - sw2) * 1.6 + ao * 10 });
+    const ring = prog(t, tSwitch + .2, .9);
+    $('appfocus').style.opacity = ring > 0 && ring < 1 ? (1 - ring).toFixed(3) : 0;
+    // Flit with the switcher list above the composer
+    const wi = spring(prog(t, a + 1.0, .9)), wo = eInOut(prog(t, tSwitch - .1, .35));
+    set($('win4'), { o: clamp(wi * 2.5) * (1 - wo), y: (1 - wi) * 60 + wo * 30, s: lerp(.88, 1, wi) * lerp(1, .92, wo), blur: wo * 10 });
+    const query = 'code', tq = prog(t, a + 1.75, .5), n = Math.round(tq * query.length);
+    const sent = t >= a + 2.75;
+    $('w4typed').textContent = '/w ' + (sent ? query : query.slice(0, n));
+    $('w4caret').style.opacity = Math.floor(t * 2.2) % 2 === 0 || (t > a + 1.6 && t < a + 2.75) ? 1 : 0;
+    $('wsExe').classList.toggle('hit', n > 0);
+    // rows that stop matching fold away: after "c" only the editor and the chat app are left, after "co" the editor alone
+    const keepAfter = [99, 2, 1, 2, 1]; // characters typed before row i folds (99: it never does)
+    for (let i = 0; i < 5; i++) {
+      const row = $('wr' + i), at = keepAfter[i] === 99 ? 1e9 : a + 1.75 + (keepAfter[i] - .5) * (.5 / query.length);
+      const f = eInOut(prog(t, at, .22));
+      row.style.height = `${(42 * (1 - f)).toFixed(2)}px`;
+      row.style.opacity = (1 - f).toFixed(3);
+      row.style.visibility = f >= 1 ? 'hidden' : 'visible';
+      row.classList.toggle('on', i === 0);
+    }
+    $('wsHit').textContent = 'Code'.slice(0, n);
+    $('wsRest').textContent = 'Code'.slice(n);
+    // Enter
+    const ke = spring(prog(t, a + 2.3, .5)) * (1 - eIn(prog(t, tSwitch, .25)));
+    set($('k5'), { o: clamp(ke * 2), s: lerp(.6, 1, ke), x: 846, y: 470 });
+    press($('k5').querySelector('.kc'), t, a + 2.7);
+    rise($('cap5'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
+  }
+
+  /* ---- S7: theme cycler ---- */
+  {
+    const [a, b] = T.s7;
     const wi = spring(prog(t, a + .05, .85)), wo = eInOut(prog(t, b - .4, .4));
-    const step = .23, start = a + .55;
-    const idx = clamp(Math.floor((t - start) / step), 0, 11);
+    const step = themeStep(b - a), start = a + .55;
+    const idx = clamp(Math.floor((t - start) / step), 0, THEMES.length - 1);
     const th = THEMES[idx];
     applyTheme($('win2'), th);
     const local = prog(t, start + idx * step, .18);
@@ -699,7 +833,7 @@ function render(t) {
     const nl = eOut5(local);
     $('tn').style.transform = idx > 0 ? `translateY(${((1 - nl) * 14).toFixed(1)}px)` : '';
     $('tn').style.opacity = idx > 0 ? (.3 + .7 * nl).toFixed(3) : 1;
-    $('tcount').textContent = `${String(idx + 1).padStart(2, '0')} / 12   ${idx < 6 ? '暗色系' : '亮色系'}`;
+    $('tcount').textContent = `${String(idx + 1).padStart(2, '0')} / ${THEMES.length}   ${idx < DARK_COUNT ? '暗色系' : '亮色系'}`;
     sw.querySelectorAll('span').forEach((d, i) => { d.style.opacity = i === idx ? 1 : .28; d.style.transform = i === idx ? 'scale(1.35)' : 'scale(1)'; });
     // background tint follows accent
     if (t >= a && t < b) $('blobA').style.background = `radial-gradient(circle, ${hexA(th[2].a, .5)}, transparent 70%)`;
@@ -707,17 +841,16 @@ function render(t) {
     rise($('cap3'), t, a + .5, b - .4, { base: 'translateX(-50%)' });
   }
 
-  /* ---- S7: feature cards ---- */
+  /* ---- S8: feature cards ---- */
   {
-    const [a, b] = T.s7;
+    const [a, b] = T.s8;
     rise($('s6h'), t, a + .05, b - .4, { dy: 30 });
     ['f1', 'f2', 'f3', 'f4'].forEach((id, i) => {
       const p = spring(prog(t, a + .35 + i * .13, .8)), o = eInOut(prog(t, b - .45, .4));
       set($(id), { o: clamp(p * 2) * (1 - o), y: (1 - p) * 60 + o * 30, s: lerp(.9, 1, p), blur: o * 10 });
     });
-    const m = eOut(prog(t, a + .9, 1.2));
-    $('f3m').style.width = `${(m * 78).toFixed(1)}%`;
-    $('f3n').textContent = `${Math.round(m * 78)}%`;
+    const m = eOut(prog(t, a + .6, .9));
+    $('f1n').textContent = String(Math.round(m * 5));
     const f2 = eOut(prog(t, a + .8, 1.0));
     $('f2n').textContent = f2 < 1 ? `${Math.round((1 - f2) * 12)}%` : '≈0%';
     wave.querySelectorAll('i').forEach((bar, i) => {
@@ -726,9 +859,9 @@ function render(t) {
     });
   }
 
-  /* ---- S8: Esc → outro ---- */
+  /* ---- S9: Esc → outro ---- */
   {
-    const [a] = T.s8;
+    const [a] = T.s9;
     const kin = spring(prog(t, a, .5)), kout = eIn(prog(t, a + .8, .3));
     set($('k3'), { o: clamp(kin * 2) * (1 - kout), s: lerp(.6, 1, kin) * lerp(1, .4, kout), base: 'translate(-50%,-50%)' });
     press($('k3a'), t, a + .45);

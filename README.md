@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/logo.svg" width="88" height="88" alt="Antigravity Quick Chat Logo" />
+  <img src="assets/logo.svg" width="96" height="96" alt="Flit logo" />
 </p>
 
-<h1 align="center">Antigravity Quick Chat</h1>
+<h1 align="center">Flit</h1>
 
 <p align="center">
-  <strong>極簡現代化的 Windows 全域熱鍵懸浮 AI 聊天與翻譯小工具</strong><br/>
-  零本機 Port ・ 不佔用 Antigravity 側邊欄 Conversations ・ 12 套暗 / 亮風格 ・ 微軟神經網路語音朗讀
+  <strong>隨叫隨到，用完即走：Windows 上的 AI 懸浮小窗</strong><br/>
+  一個熱鍵喚出 ・ 反白即翻譯 ・ 打字切換視窗 ・ 接上你已有的 Antigravity、Claude、Codex
 </p>
 
 <p align="center">
@@ -20,50 +20,55 @@
 
 ## 操作示範 Demo
 
-https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
+https://github.com/user-attachments/assets/4a30573d-3ac1-4abd-b832-938b8323cebf
 
-<p align="center"><sub>🔊 1080p / 60fps，含中文旁白與配樂（請開啟聲音）・ 動畫原始碼：<a href="docs/video/intro.html">docs/video/intro.html</a>（HTML 動態排版，<code>build_audio.py</code> 產生配音配樂、<code>render.py</code> 輸出影片）</sub></p>
+<p align="center"><sub>52 秒介紹影片，有中文旁白與配樂，請開聲音觀看。不方便開聲音可以看<a href="docs/demo.webp">無聲動畫版</a>。</sub></p>
 
-<details>
-<summary>無聲動畫版（自動播放）</summary>
-<p align="center">
-  <img src="docs/demo.webp" alt="Antigravity Quick Chat 產品介紹動畫" width="800" />
-</p>
-</details>
+<p align="center"><sub>影片原始碼：<a href="docs/video/intro.html">docs/video/intro.html</a>（HTML 動態排版；<code>build_audio.py</code> 產生旁白與配樂，<code>render.py</code> 輸出 1080p / 60fps 的 MP4 與無聲動畫）</sub></p>
 
-> 按下 **`Alt + Space`** 隨時喚出懸浮小窗；在任何軟體反白文字按 **`Alt + E`** 喚出浮動動作列，一鍵翻譯 / 潤飾——**輸入框裡原地替換，網頁或聊天訊息則直接在懸浮窗顯示結果**。輸入 **`/`** 開啟指令面板，快捷網址與 15 種離線小工具不耗額度。用完按 **`Esc`** 瞬間收起、**`/clear`** 一鍵清空，完全不會在 Antigravity App 側邊欄堆滿臨時對話紀錄。
+> 按 **`Alt + Space`** 喚出小窗直接提問；在任何軟體反白文字按 **`Alt + E`**，一鍵翻譯或潤飾：**輸入框裡原地替換，網頁和訊息則直接顯示結果**。按 **`Alt + W`** 打幾個字就切到要找的視窗。輸入 **`/`** 開啟指令面板，快捷網址與 15 種離線工具不耗任何額度。用完按 **`Esc`**，視窗立刻收起。
+
+Flit 原名 **Antigravity Quick Chat**，以前是 Antigravity 的外掛；現在是獨立的桌面程式，不需要開著 Antigravity，也能改用 Claude Code、Codex 或 API 金鑰。從舊版升級時，安裝程式會自動搬移設定與紀錄（見[從 Antigravity Quick Chat 升級](#從-antigravity-quick-chat-升級)）。
 
 ---
 
 ## 核心特色 Highlights
 
-- **全域熱鍵秒開秒收**：預設 `Alt + Space` 喚出 / 隱藏、`Alt + E` 在任何軟體反白或對焦文字框喚出浮動動作列（支援**自訂鍵盤錄製熱鍵**）。多螢幕環境下視窗會出現在**滑鼠所在的螢幕**，反白快選也會留在原本操作的螢幕。
+- **全域熱鍵**：`Alt + Space` 喚出 / 隱藏、`Alt + E` 反白動作、`Alt + W` 切換視窗，三個都能在設定裡重新錄製；切換視窗也可以在輸入框打 `/w`。多螢幕時小窗會出現在**滑鼠所在的螢幕**。
 - **反白浮動動作列（`Alt + E`）**：
-  - 在游標 / 文字框旁彈出迷你工具列，按 **`1` ~ `9`** 或點擊執行動作；內建**翻譯**（自動判斷：中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可「自訂…」臨時下指令。
-  - **自動判斷選取位置**：在可編輯的輸入框內直接**原地替換**原文；選取的是網頁、文件或聊天泡泡等唯讀文字時，結果改顯示在**懸浮窗卡片**中，可一鍵**複製**或**貼上**，不會誤貼到別處。
-  - 未框選文字時自動擷取游標到輸入框開頭的內容；動作可在設定中自由新增、**拖曳排序**（對應數字鍵）與刪除，並分別指定「原地替換」或「在主視窗顯示」。
-  - 三種觸發模式可切換：**浮動工具列**（預設）、**視窗內動作列**（喚出主視窗並顯示反白預覽與 `1`~`9` 快速鈕），或**直接自動翻譯**（不挑動作，反白後直接送進翻譯分頁）。
+  - 在游標或文字框旁彈出迷你工具列，按 **`1` ~ `9`** 或點擊執行；內建**翻譯**（中文翻英文、其他語言翻成繁體中文）、中文潤飾、商務英文潤飾、整理重點、解釋 / 除錯，也可以「自訂…」臨時下指令。
+  - **自動判斷選取位置**：在可編輯的輸入框內**原地替換**原文；選取的是網頁、文件或聊天訊息等唯讀文字時，結果顯示在**浮動結果卡片**，可一鍵複製或貼上，不會誤貼到別處。
+  - 沒有框選文字時，自動擷取游標到輸入框開頭的內容。動作可在設定中新增、**拖曳排序**（對應數字鍵）與刪除，並各自指定「原地替換」或「在主視窗顯示」。
+  - 三種觸發模式：**浮動工具列**（預設）、**視窗內動作列**，或**直接自動翻譯**。
+- **打字切換視窗（`Alt + W`）**：列出所有開著的視窗，用標題、程式名稱、字首縮寫或中文搜尋。`Enter` 切換、`Ctrl + Enter` 切過去並**貼上最新回覆**、`Shift + Enter` 把視窗**拉到目前的螢幕**、`Alt + 1` ~ `9` 直選。視窗標題只留在記憶體裡，不寫入磁碟；使用統計只記程式名稱。
+- **接上你已有的 AI（5 種引擎）**：在模型選單切換分頁即可換引擎，`Ctrl + Shift + E` 調整思考強度。
+
+  | 引擎 | 需要什麼 |
+  | :--- | :--- |
+  | **Antigravity** | `agy` CLI 並登入過一次；頂部即時顯示 5 小時與每週額度 |
+  | **Claude**（Claude Code） | `claude` CLI 並登入（只開放 Read 工具讀取附件） |
+  | **Codex** | `codex` CLI 或 Codex App 並登入（唯讀沙箱） |
+  | **Claude API** / **Gemini API** | 在「設定 → 熱鍵與效能」填入 Anthropic / Gemini API Key（以 Windows DPAPI 加密保存） |
+
 - **`/` 指令面板：快捷網址＋離線工具**：
-  - **快捷網址**：輸入 `/g 關鍵字`、`/gh`、`/jira 123` 等關鍵字直接開啟搜尋或內部系統，支援 `{q}` / `{raw}` 網址樣板與正規表示式自動偵測（例如貼上單號自動建議開啟）。
-  - **15 種零額度離線工具**：`/calc` 計算機、`/ts` 時間戳、`/jwt` 解碼、`/json` 美化轉 TypeScript、`/b64`、`/url`、`/color`、`/case`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count` 等，全程在本機運算、不發出任何網路請求，貼上 JWT / JSON 也會自動辨識；不需要的工具可在「工具與擴充」中個別停用。
-  - **擴充外掛（Slash Plugins）**：可在設定中以 GUI 建立 Prompt / 文字片段外掛，或把 `.py` / `.json` 外掛放進外掛資料夾自動載入。
-- **零本機 Port、免另開後端**：Vue 3 前端打包成單檔 HTML 直接嵌入 Windows 原生 Edge WebView2（`pywebview`），無 FastAPI / 無 TCP Port，待機 CPU 近乎 0%。
-- **沿用 Antigravity 帳號額度 ＋ 即時額度監控**：透過官方 `agy` CLI 常駐串流（`stream-json`）並內建背景預熱快取，頂部直接顯示 **5 小時額度**與**每週額度**剩餘比例（也支援選填 Gemini API Key 啟用 0.5 秒極速純聊模式）。
-- **翻譯專屬互動卡片 ＋ 微軟自然語音（TTS）**：
-  - 查**單字 / 片語**時每個譯詞獨立成列，各自具備 **🔊 自然人聲朗讀**、**`0.75x` 慢速發音**與 **📋 獨立複製**，支援單字查詢自動發音。
-  - 翻**整段句子**時譯文與「補充說明」分離，一鍵複製純淨整段譯文不混入多餘雜訊，或按 **「貼回原視窗」**（`Ctrl + Shift + V`）直接貼回剛才操作的軟體。
-- **多主題角色切換（Presets）**：內建 **翻譯**、**閒聊**、**程式快問**，`Ctrl + 1~9` 秒切，並可在設定自由新增、編輯各自專屬的 System Prompt、向量圖示與模型。
-- **12 套精選暗色 / 亮色風格（點擊即時預覽）**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘，同步聯動 Windows 11 原生圓角與邊框色。
-- **介面縮放 70%–150%**：頂部縮放鈕、`Ctrl + +` / `Ctrl + -` / `Ctrl + 0` 或 `Ctrl + 滾輪` 即時縮放，視窗大小可選擇等比跟著縮放，高 DPI 螢幕也清晰。
-- **支援 `Ctrl + V` 貼上截圖提問**：直接貼上報錯截圖或英文圖片辨識翻譯，清空時自動刪除暫存圖檔。
-- **自動收合與資源回收**：取消置頂時點視窗外自動隱藏（Hide on Blur），並會忽略背景 `agy` 啟動時終端機視窗閃現等誤觸，不會莫名收起；背景閒置超過設定時間自動回收 `agy` 程序並清理暫存對話，重新喚出時自動預熱。
-- **企業網路友善**：語音朗讀自動套用 `HTTPS_PROXY` / `HTTP_PROXY` 並信任 Windows 根憑證，公司 Proxy 環境也能正常發音。
+  - **快捷網址**：`/g 關鍵字`、`/gh`、`/jira 123` 直接開啟搜尋或內部系統，支援 `{q}` / `{raw}` 網址樣板與正規表示式自動偵測（例如貼上單號就建議開啟）。
+  - **15 種零額度離線工具**：`/calc`、`/ts`、`/jwt`、`/json`（美化並轉 TypeScript）、`/b64`、`/b64d`、`/url`、`/urld`、`/case`、`/color`、`/uuid`、`/hash`、`/uni`、`/pass`、`/count`，全部在本機運算、不發出網路請求；貼上 JWT / JSON 會自動辨識。
+  - **擴充外掛**：在設定中以 GUI 建立 Prompt / 文字片段指令，或把 `.py` / `.json` 外掛放進外掛資料夾。Python 外掛要你按下「信任」才會執行，檔案一改就要重新信任。
+- **翻譯卡片＋自然語音朗讀**：查單字時每個譯詞各自一列，可 **🔊 朗讀**、**`0.75x` 慢速**與單獨複製；整段翻譯把譯文和補充說明分開，`Ctrl + Shift + V` 直接貼回剛才的視窗。
+- **對話紀錄**：標題列「歷史」可搜尋、瀏覽過去的對話；只存在本機，保留期間可設定，總量上限 100 MB，也可以完全關閉。
+- **角色分頁（Presets）**：內建**翻譯**、**閒聊**、**程式快問**，`Ctrl + 1` ~ `9` 秒切；每個分頁可設定自己的 System Prompt、圖示與模型。
+- **18 套暗色與亮色風格**：午夜藍調、夜櫻微醺、賽博龐克、抹茶靜謐、焦糖拿鐵、深海極光、純黑極簡、復古終端、酒紅絲絨、春櫻粉白、北歐純白、奶霜燕麥、晴空薄荷、薰衣草霧、日落暖橘、紙本墨韻、高對比、莫蘭迪。點擊即時預覽，並同步 Windows 11 圓角與邊框顏色。
+- **毛玻璃背景與動畫等級**：Windows 11 22H2 以上可開啟毛玻璃背景；動畫可選「完整」「精簡」「關閉」，並遵循 Windows 的「動畫效果」設定。
+- **介面縮放 70%–150%**：`Ctrl + +` / `-` / `0` 或 `Ctrl + 滾輪`，視窗大小可選擇等比跟著縮放。
+- **`Ctrl + V` 貼上截圖提問**：貼上報錯截圖或圖片直接問。
+- **輕巧、安靜**：不開任何本機 Port，前端打包成單一 HTML 嵌入 Windows 內建的 WebView2；待機 CPU 近乎 0%，隱藏時自動降低 WebView2 記憶體用量；閒置的引擎程序會自動回收，再次喚出時預先啟動。意外結束時會自動重新啟動。
+- **企業網路友善**：語音朗讀自動套用 `HTTPS_PROXY` / `HTTP_PROXY`，並信任 Windows 根憑證。
 
 ---
 
 ## 介面截圖 Gallery
 
-| `Alt + E` 反白浮動動作列 | 唯讀文字直接顯示懸浮結果卡片 |
+| `Alt + E` 反白浮動動作列 | 唯讀文字直接顯示結果卡片 |
 | :---: | :---: |
 | <img src="docs/screenshot-selection-toolbar.png" alt="Selection Action Toolbar" width="420" /> | <img src="docs/screenshot-selection-result.png" alt="Selection Result Card" width="420" /> |
 
@@ -75,11 +80,11 @@ https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
 | :---: | :---: |
 | <img src="docs/screenshot-slash-palette.png" alt="Slash Command Palette" width="420" /> | <img src="docs/screenshot-local-tool.png" alt="Local JSON Tool Card" width="420" /> |
 
-| 程式快問＋語法高亮（賽博龐克） | 即時模型額度監控（深海極光） |
+| 程式快問＋語法高亮（賽博龐克） | Antigravity 額度即時監控（深海極光） |
 | :---: | :---: |
 | <img src="docs/screenshot-cyberpunk-code.png" alt="Cyberpunk Code Q&A" width="420" /> | <img src="docs/screenshot-quota.png" alt="Model Quota Popover" width="420" /> |
 
-| 反白動作設定：拖曳排序與執行方式（北歐純白） | 介面縮放與 12 套風格即時預覽（午夜藍調） |
+| 反白動作設定：拖曳排序與執行方式（北歐純白） | 介面縮放與風格即時預覽（午夜藍調） |
 | :---: | :---: |
 | <img src="docs/screenshot-selection-actions.png" alt="Selection Action Settings" width="420" /> | <img src="docs/screenshot-themes.png" alt="Appearance and Themes" width="420" /> |
 
@@ -89,92 +94,183 @@ https://github.com/user-attachments/assets/8b413848-5377-438e-aa3b-a9b62bac728a
 
 ---
 
-## 快速安裝 Quick Install (Windows 10 / 11)
+## 安裝 Install (Windows 10 / 11)
 
-### 前置需求
-1. 已安裝 **[Google Antigravity](https://antigravity.google)** 與最新版 **`agy` CLI**（建議 `v1.5.25+`，可執行 `agy update` 更新，並至少登入過一次 `agy`）。
-2. 已安裝 **[`uv`](https://docs.astral.sh/uv/)**（用於自動建立輕量 Python 3.12 環境）。
-   > 前端已預編譯為單檔 `sidecars/quick-chat/ui/index.html`，一般使用者**不需要安裝 Node.js 或 pnpm**。
+### 需要什麼
 
-### 一鍵安裝步驟
+1. **[`uv`](https://docs.astral.sh/uv/)**：安裝程式用它建立 Python 3.12 環境。
+2. **至少一種 AI 引擎**（見上方表格）：`agy`、`claude`、`codex` 其中之一並登入過，或之後在設定填入 API Key。
+3. Microsoft Edge WebView2 Runtime（Windows 11 已內建）。
+
+前端已預先編譯成 `app/ui/index.html`，一般使用者**不需要 Node.js 或 pnpm**；也不需要系統管理員權限。
+
+### 一鍵安裝
 
 ```powershell
-# 1. 下載專案
-git clone https://github.com/s35241607/antigravity-quick-chat.git
-cd antigravity-quick-chat
-
-# 2. 執行一鍵安裝腳本（自動部署為 Antigravity Plugin 並安裝 Python 依賴）
-.\install.ps1 -LaunchNow
+git clone https://github.com/s35241607/antigravity-quick-chat.git flit
+cd flit
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-安裝完成後：
-- 開啟 **Antigravity App** 即會透過 Sidecar 自動常駐背景並管理生命週期。
-- 若想**不開 Antigravity 也開機常駐**，可在 Quick Chat 的 **「⚙️ 設定 → 熱鍵與效能」** 開啟 **「Windows 開機自動啟動」**。
-- 也可隨時雙擊 `%USERPROFILE%\.gemini\config\plugins\quick-chat\sidecars\quick-chat\launch.cmd` 手動啟動。
+安裝程式會：
+
+1. 把 `app\` 複製到 `%LOCALAPPDATA%\Programs\Flit\app`，用 `uv` 建立 Python 環境並安裝相依套件。
+2. 從舊版 Antigravity Quick Chat 搬移設定、對話紀錄與擴充外掛（有的話）。
+3. 建立開始選單捷徑「Flit」、開啟開機自動啟動，然後啟動 Flit。
+4. 列出偵測到的 AI 引擎；一個都沒有時會提醒你。
+
+裝好後 Flit 會常駐在系統匣，按 `Alt + Space` 就能用。
+
+| 參數 | 作用 |
+| :--- | :--- |
+| `-NoAutoStart` | 不要開機自動啟動（之後可在「設定 → 熱鍵與效能」開啟） |
+| `-NoLaunch` | 裝完不要立即啟動 |
+| `-KeepOldPlugin` | 保留舊的 Antigravity 外掛（兩個版本會搶同一組熱鍵） |
+| `-InstallDir <路徑>` | 改變安裝位置，預設 `%LOCALAPPDATA%\Programs\Flit` |
+
+**更新**：`git pull` 之後再執行一次 `install.ps1`，Python 環境與設定都會保留。
+
+**移除**：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Flit\uninstall.ps1"
+```
+
+預設保留設定與對話紀錄；加上 `-RemoveData` 會一併刪除（無法復原）。
+
+### 檔案位置
+
+| 內容 | 位置 |
+| :--- | :--- |
+| 程式 | `%LOCALAPPDATA%\Programs\Flit\app` |
+| 設定、對話紀錄、擴充外掛、記錄檔（`flit.log`） | `%LOCALAPPDATA%\Flit` |
+
+### 從 Antigravity Quick Chat 升級
+
+直接執行上面的安裝步驟即可。安裝程式會把舊版的設定、對話紀錄與擴充外掛複製到 `%LOCALAPPDATA%\Flit`（Flit 已有設定時不覆蓋），並移除 `%USERPROFILE%\.gemini\config\plugins\quick-chat` 的舊外掛，避免兩個版本搶熱鍵。舊的資料資料夾（`%USERPROFILE%\.gemini\antigravity\sidecar_data\quick-chat`）原封不動保留，確認沒問題後可以自行刪除。
 
 ---
 
 ## 快捷鍵一覽 Keyboard Shortcuts
 
-| 快捷鍵 | 功能說明 |
+在 Flit 裡按 `F1` 或 `Ctrl + /` 可以隨時看到這份清單。
+
+**全域（任何程式中）**
+
+| 快捷鍵 | 功能 |
 | :--- | :--- |
-| `Alt + Space` | 全域喚出 / 隱藏 Quick Chat（可在設定點擊錄製自訂） |
-| `Alt + E` | 在任何軟體反白文字（或未框選直接讀游標到最前面）喚出浮動動作列（可在設定點擊錄製自訂或停用） |
-| `1` ~ `9`（浮動動作列） | 執行對應的反白動作；`Esc` 關閉動作列或取消執行中的動作 |
-| `/` | 開啟指令面板：快捷網址（如 `/g`、`/gh`）、離線工具（如 `/calc`、`/jwt`、`/json`）與擴充外掛 |
-| `Ctrl + +` / `-` / `0` 或 `Ctrl + 滾輪` | 放大 / 縮小 / 重設介面縮放（70%–150%） |
-| `Ctrl + 1` ~ `9` | 快速切換主題分頁（翻譯 / 閒聊 / 程式快問 / 自訂主題） |
-| `Ctrl + Shift + C` | 複製最新一則主要譯文 / 回覆（可設定複製後自動隱藏） |
-| `Ctrl + Shift + V` | 把最新一則譯文 / 回覆貼回剛才操作的視窗 |
-| `Ctrl + Shift + R` | 朗讀（或停止朗讀）最新一則譯文 |
-| `Ctrl + L` 或 `/clear` | 清空目前主題對話、重設上下文並自動刪除暫存紀錄 |
-| `↑` / `↓` | 空白輸入框時叫回歷史提問 |
-| `Ctrl + V` | 直接貼上剪貼簿截圖提問（也支援拖曳圖片進視窗） |
-| `Esc` | 立即收起視窗（或關閉彈出選單） |
+| `Alt + Space` | 喚出 / 隱藏 Flit |
+| `Alt + E` | 對反白文字（或游標前的內容）喚出動作列；動作列裡按 `1` ~ `9` 執行、`Esc` 關閉或取消 |
+| `Alt + W` | 打字切換視窗 |
+
+**切換視窗清單**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Enter` | 切換到選取的視窗 |
+| `Ctrl + Enter` | 切過去並貼上最新回覆 |
+| `Shift + Enter` | 把視窗拉到目前的螢幕 |
+| `Alt + 1` ~ `9` | 直接選取第 1 ~ 9 個視窗 |
+| `Esc` | 回到聊天 |
+
+**回覆**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Ctrl + Shift + C` | 複製最新回覆（可設定複製後自動隱藏） |
+| `Ctrl + Shift + V` | 把最新回覆貼回剛才的視窗 |
+| `Ctrl + Shift + R` | 朗讀 / 停止朗讀最新回覆 |
+| `Ctrl + L` 或 `/clear` | 清空目前分頁的對話 |
+
+**分頁與模型**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Ctrl + 1` ~ `9` | 切換角色分頁 |
+| `Ctrl + M` | 開啟模型選單 |
+| `Ctrl + Shift + E` | 調整思考強度 |
+
+**輸入**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Enter` / `Shift + Enter` | 送出 / 換行 |
+| `↑` / `↓` | 輸入框空白時叫回之前的提問 |
+| `/` | 開啟指令面板，`Tab` 補完 |
+| `Ctrl + V` | 貼上截圖提問（也可以拖曳圖片進視窗） |
+| `1` ~ `9` | 視窗內動作列模式下，執行對應的反白動作 |
+
+**視窗**
+
+| 快捷鍵 | 功能 |
+| :--- | :--- |
+| `Ctrl + +` / `-` / `0`、`Ctrl + 滾輪` | 放大 / 縮小 / 重設介面縮放（70%–150%） |
+| `F11` | 全螢幕 |
+| `Esc` | 收起視窗（或關閉彈出選單） |
+| `F1` 或 `Ctrl + /` | 快捷鍵說明 |
 
 ---
 
-## 開發與自行編譯 Development
+## 開發 Development
 
-如果你想修改 Vue 3 前端介面（需要 Node.js 20+ 與 `pnpm`）：
+修改前端需要 Node.js 20+ 與 `pnpm`：
 
 ```powershell
-cd sidecars\quick-chat\ui_src
+cd app\ui_src
 pnpm install
-pnpm build   # 自動打包為單檔 ..\ui\index.html
+pnpm dev         # 在瀏覽器預覽介面（沒有 Python 主程式，送出會得到示範回覆）
+pnpm typecheck   # vue-tsc 型別檢查
+pnpm test        # vitest
+pnpm build       # 打包成單檔 ..\ui\index.html（這個檔案要一起提交）
 ```
+
+後端測試（不需要 pywebview）：
+
+```powershell
+uv run --no-project --with pytest python -m pytest app/tests -q
+```
+
+改完想在自己的電腦上試：先 `pnpm build`，再執行 `.\scripts\deploy-local.ps1`，它會同步到已安裝的 Flit、重新啟動並確認熱鍵註冊成功。
 
 專案結構：
 
 ```text
-antigravity-quick-chat/
-├── plugin.json                  # Antigravity Plugin 描述檔
-├── install.ps1                  # Windows 一鍵部署與環境安裝腳本
-├── assets/logo.svg              # Plugin 圖示
-├── docs/                        # README 示範動畫與截圖
-│   └── video/                   # 產品介紹動畫（intro.html）、配音配樂（build_audio.py）與輸出腳本（render.py）
-└── sidecars/quick-chat/
-    ├── sidecar.json             # Antigravity Sidecar 定義（相對路徑）
-    ├── app.py                   # pywebview 懸浮視窗、系統匣與 JS Bridge
-    ├── agy_bridge.py            # agy stream-json 常駐預熱、額度查詢、閒置回收與 API 快通道
-    ├── hotkey.py                # Win32 雙全域熱鍵、反白取字、多螢幕定位、DWM 圓角與開機自啟
-    ├── selection_tooltip.py     # 原生 WinForms 反白浮動動作列（原地替換 / 懸浮結果卡片）
-    ├── plugin_loader.py         # 外部 .py / .json 擴充外掛載入
-    ├── tts_engine.py            # Microsoft Edge Neural TTS 語音合成、記憶體快取與 Proxy 支援
-    ├── storage.py               # 主題與設定持久化（存於本機 sidecar_data）
-    ├── ui/index.html            # 預編譯單檔前端（零 Port 直接載入）
-    └── ui_src/                  # Vue 3 + Vite + TypeScript 原始碼（含 / 指令面板與離線工具）
+flit/
+├── install.ps1 / uninstall.ps1   # 安裝、更新與移除（不需要系統管理員權限）
+├── assets/                       # logo.svg 與品牌圖檔（assets/brand）
+├── scripts/                      # deploy-local.ps1、build-icons.py（產生 app.ico / tray.png）
+├── docs/                         # README 動畫、截圖與介紹影片原始碼（docs/video）
+└── app/
+    ├── launcher.py               # 進入點：單一執行個體、意外結束時自動重新啟動
+    ├── app.py                    # pywebview 視窗、系統匣、熱鍵與 JS Bridge
+    ├── brand.py                  # 產品名稱、版本與資料夾位置
+    ├── agy_bridge.py             # 引擎程序管理：串流、預熱、閒置回收、額度查詢
+    ├── engines.py                # Claude Code / Claude API / Codex / Gemini API
+    ├── hotkey.py                 # Win32 全域熱鍵、反白取字、多螢幕定位、開機自啟
+    ├── selection_tooltip.py      # 原生 WinForms 反白浮動動作列
+    ├── window_switcher.py        # Alt+W 視窗清單、圖示快取與切換
+    ├── history.py                # 本機對話紀錄與搜尋
+    ├── plugin_loader.py          # .py / .json 擴充外掛（信任後在子程序執行）
+    ├── tts_engine.py             # Microsoft Edge 神經網路語音與 Proxy 支援
+    ├── storage.py                # 設定保存與舊版資料搬移
+    ├── ui/index.html             # 預先編譯的單檔前端
+    └── ui_src/                   # Vue 3 + Vite + TypeScript 原始碼
 ```
 
-貢獻前請先閱讀 [AGENTS.md](AGENTS.md)（建置、同步與 Windows 平台注意事項）與 [DESIGN.md](DESIGN.md)（視覺設計規範）。
+貢獻前請先讀 [AGENTS.md](AGENTS.md)（建置流程與 Windows 平台注意事項）與 [DESIGN.md](DESIGN.md)（視覺設計規範）。
 
 ---
 
 ## 安全性與隱私 Security & Privacy
 
-詳細安全架構與防護說明請見 [SECURITY.md](SECURITY.md)：
-- 全程僅呼叫官方公開的 `agy` Headless Mode（`stream-json`、`usage --json`、`conversations clean`），不繞過認證、不開本機網路 Port。
-- Markdown 渲染強制跳脫原始 HTML 防止 XSS；選填之 Gemini API Key 透過 `x-goog-api-key` Header 傳送且僅存於本機使用者資料夾。
+完整說明見 [SECURITY.md](SECURITY.md)。重點：
+
+- **不開本機 Port**：介面直接嵌入 WebView2，沒有任何 HTTP 伺服器。
+- **引擎以唯讀方式執行**：Antigravity 使用 `--mode plan`，Claude Code 只開放 Read 工具，Codex 使用唯讀沙箱；反白的網頁文字就算夾帶指令，也無法讓 AI 修改你的檔案。
+- **API Key 以 Windows DPAPI 加密**保存在本機，不會傳進網頁介面，也不會寫入記錄檔。
+- **資料留在本機**：對話紀錄只存在 `%LOCALAPPDATA%\Flit`；切換視窗看到的標題不寫入磁碟。
+- **外部 Python 外掛**要你明確信任才會執行，並在獨立的子程序中執行。信任後它擁有與你相同的權限，請只信任你看過的程式碼。
+- **模型回覆一律視為不可信內容**：Markdown 渲染過濾 HTML、頁面有 Content Security Policy，連結只會用預設瀏覽器開啟 `http` / `https` 網址。
 
 ---
 

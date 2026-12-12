@@ -1,18 +1,23 @@
-<#
+﻿<#
 .SYNOPSIS
-  Sync this repo into the installed Antigravity plugin and restart the Quick Chat sidecar.
+  Sync this repo's app\ into the installed Flit, restart it and confirm it booted.
 
 .DESCRIPTION
-  1. robocopy the repo into %USERPROFILE%\.gemini\config\plugins\quick-chat (fails on exit code >= 8)
-  2. remove stale __pycache__ folders in the installed sidecar (outside .venv)
-  3. stop only this plugin's sidecar: the pythonw launcher inside the plugin's .venv and its child
-     (Antigravity's sidecar manager restarts it within a few seconds)
-  4. wait up to -TimeoutSeconds for the new boot in quick-chat.log: "webview started" and the
-     toggle and translate hotkeys registered (the switch hotkey is optional: its status is only
-     reported). Prints the new log lines and exits 1 if the boot is not confirmed.
+  1. robocopy app\ into %LOCALAPPDATA%\Programs\Flit\app (/MIR; keeps .venv; skips ui_src and tests)
+  2. uv pip install -r requirements.txt into the installed venv (a no-op when nothing changed)
+  3. remove stale __pycache__ folders in the installed app (outside .venv)
+  4. stop Flit (launcher first, then the app and the interpreters uv's trampoline started)
+     and start the launcher again, hidden
+  5. wait up to -TimeoutSeconds for the new boot in %LOCALAPPDATA%\Flit\flit.log:
+     "webview started" and the toggle and translate hotkeys registered (the switch hotkey
+     is optional: its status is only reported). Prints the new log lines and exits 1 if
+     the boot is not confirmed.
 
-  Build the UI first (pnpm build in sidecars\quick-chat\ui_src): this script copies ui\index.html
-  as it is on disk.
+  Build the UI first (pnpm build in app\ui_src): this copies ui\index.html as it is on disk.
+  Run install.ps1 once before the first deploy.
+
+  Run it from a real terminal: a sandboxed or packaged agent host may redirect writes
+  under %LOCALAPPDATA% to its own private copy, which the installed Flit never sees.
 
 .EXAMPLE
   .\scripts\deploy-local.ps1
@@ -22,27 +27,35 @@
 [CmdletBinding()]
 param(
     [switch]$NoRestart,
-    [int]$TimeoutSeconds = 20
+    [int]$TimeoutSeconds = 25,
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Flit')
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $env:USERPROFILE '.gemini\config\plugins\quick-chat'
-$sidecar = Join-Path $dest 'sidecars\quick-chat'
-$log = Join-Path $env:USERPROFILE '.gemini\antigravity\sidecar_data\quick-chat\quick-chat\data\quick-chat.log'
+$source = Join-Path $repo 'app'
+$dest = Join-Path $InstallDir 'app'
+$python = Join-Path $dest '.venv\Scripts\python.exe'
+$pythonw = Join-Path $dest '.venv\Scripts\pythonw.exe'
+$launcher = Join-Path $dest 'launcher.py'
+$log = Join-Path $env:LOCALAPPDATA 'Flit\flit.log'
 
-if (-not (Test-Path (Join-Path $repo 'plugin.json'))) { throw "Not the repo root: $repo" }
-if (-not (Test-Path $dest)) { throw "Plugin is not installed at $dest (run install.ps1 first)" }
+if (-not (Test-Path (Join-Path $source 'launcher.py'))) { throw "Not the repo root: $repo" }
+if (-not (Test-Path $python)) { throw "Flit is not installed at $InstallDir (run install.ps1 first)" }
 
-Write-Host "Syncing $repo -> $dest"
-& robocopy $repo $dest /E /NFL /NDL /NJH /NP `
-    /XD .venv node_modules __pycache__ .git .claude .pytest_cache `
-    /XF *.log *.tmp | Out-Null
+Write-Host "Syncing $source -> $dest"
+& robocopy $source $dest /MIR /NFL /NDL /NJH /NJS /NP `
+    /XD .venv ui_src tests __pycache__ node_modules .pytest_cache `
+    /XF *.log *.tmp *.pyc | Out-Null
 $rc = $LASTEXITCODE
 if ($rc -ge 8) { throw "robocopy failed with exit code $rc" }
 Write-Host "  robocopy exit code $rc (0-7 = success)"
+Copy-Item (Join-Path $repo 'uninstall.ps1') $InstallDir -Force
 
-Get-ChildItem $sidecar -Directory -Recurse -Filter __pycache__ -ErrorAction SilentlyContinue |
+uv pip install --python $python --quiet -r (Join-Path $dest 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw 'uv pip install failed' }
+
+Get-ChildItem $dest -Directory -Recurse -Filter __pycache__ -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notlike "*\.venv\*" } |
     ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
 
@@ -54,22 +67,19 @@ if ($NoRestart) {
 # Read only what the new process writes. If the log rotates meanwhile, read it whole.
 $offset = if (Test-Path $log) { (Get-Item $log).Length } else { 0 }
 
-$all = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'"
-$launchers = @($all | Where-Object {
-    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($sidecar, [StringComparison]::OrdinalIgnoreCase) -and
-    $_.CommandLine -like '*app.py*'
+$all = @(Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'")
+$hit = @($all | Where-Object {
+    ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)) -or
+    ($_.CommandLine -and $_.CommandLine.IndexOf($InstallDir, [StringComparison]::OrdinalIgnoreCase) -ge 0)
 })
-$launcherIds = @($launchers | ForEach-Object { $_.ProcessId })
-$children = @($all | Where-Object { $launcherIds -contains $_.ParentProcessId })
-$targets = @($children) + @($launchers)
-if ($targets.Count -eq 0) {
-    Write-Host 'No running Quick Chat sidecar found; Antigravity will start it when needed.'
-} else {
-    foreach ($p in $targets) {
-        Write-Host "  stopping pythonw PID $($p.ProcessId)"
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-    }
+$ids = @($hit | ForEach-Object { $_.ProcessId })
+$hit += @($all | Where-Object { ($ids -contains $_.ParentProcessId) -and ($ids -notcontains $_.ProcessId) })
+foreach ($p in @($hit | Sort-Object { if ($_.CommandLine -like '*launcher.py*') { 0 } else { 1 } })) {
+    Write-Host "  stopping $($p.Name) PID $($p.ProcessId)"
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
 }
+Start-Sleep -Milliseconds 500
+Start-Process -FilePath $pythonw -ArgumentList "`"$launcher`"" -WorkingDirectory $dest
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $fresh = ''

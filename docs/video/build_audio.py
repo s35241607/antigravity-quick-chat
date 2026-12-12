@@ -1,5 +1,5 @@
 """Build the intro soundtrack: narration (Microsoft Edge neural TTS, the same engine
-Quick Chat uses), an original procedurally-composed music bed, and UI sound effects.
+Flit uses), an original procedurally-composed music bed, and UI sound effects.
 
 It also writes timeline.js, stretching each scene of intro.html so it fits its narration.
 
@@ -28,8 +28,14 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 # Minimum length of each scene (the animation needs this long) — see intro.html.
 # 0 intro, 1 problem, 2 Alt+Space, 3 Alt+E toolbar (web page → chat box), 4 / palette,
-# 5 themes, 6 feature cards, 7 outro.
-BASE = [2.9, 3.4, 5.1, 9.2, 4.4, 3.6, 3.4, 3.9]
+# 5 Alt+W window switcher, 6 themes, 7 feature cards, 8 outro.
+BASE = [2.9, 3.4, 5.1, 9.2, 4.4, 4.6, 4.4, 3.4, 3.9]
+THEMES = 18
+
+
+def theme_step(scene_len: float) -> float:
+    """Seconds each skin shows in the theme scene (themeStep() in intro.html)."""
+    return min(0.23, max(0.15, (scene_len - 1.1) / THEMES))
 
 # Default cue offsets (seconds into their scene) for lines placed with offset None:
 # s2b = the "現在，只要一個熱鍵" title card, s4b = the in-place replace half of scene 3.
@@ -37,16 +43,17 @@ CUE_DEFAULTS = {"s2b": 2.5, "s4b": 5.4}
 
 # (scene index, offset within scene or None = follow the previous line on a cue, text, cue)
 LINES = [
-    (0, 0.35, "這是 Antigravity Quick Chat。", None),
+    (0, 0.35, "這是 Flit，Windows 上隨叫隨到的 AI 助手。", None),
     (1, 0.15, "只想查個單字，卻要切視窗、開新對話？", None),
     (1, None, "現在，只要一個熱鍵。", "s2b"),
     (2, 0.15, "按下 Alt 加空白鍵，小窗立刻出現，翻譯馬上整理成卡片，還能直接朗讀。", None),
     (3, 0.35, "在任何地方反白文字，按 Alt 加 E，浮動工具列一鍵翻譯，網頁上直接顯示結果。", None),
     (3, None, "如果是在輸入框裡，就直接原地替換。", "s4b"),
     (4, 0.3, "輸入斜線，快捷網址和十五種離線工具隨手可用，不耗任何額度。", None),
-    (5, 0.3, "十二套暗色與亮色風格，即點即換。", None),
-    (6, 0.25, "零本機連接埠，待機幾乎不吃 CPU，額度一眼掌握。", None),
-    (7, 1.0, "Antigravity Quick Chat。隨叫隨到，用完即走。", None),
+    (5, 0.3, "按 Alt 加 W，打幾個字，就切到你要的視窗。", None),
+    (6, 0.3, "十八套暗色與亮色風格，即點即換。", None),
+    (7, 0.25, "接上你已有的 Antigravity、Claude 或 Codex，待機幾乎不吃 CPU。", None),
+    (8, 1.0, "Flit。隨叫隨到，用完即走。", None),
 ]
 
 
@@ -249,9 +256,9 @@ def sfx_chime() -> np.ndarray:
     return out
 
 
-def effects(total: float, st, cue) -> np.ndarray:
+def effects(total: float, st, cue, scenes) -> np.ndarray:
     buf = np.zeros(int(total * SR))
-    s1, s2, s3, s4, s5, s6, s7, s8 = st
+    s1, s2, s3, s4, s5, s6, s7, s8, s9 = st
     add(buf, sfx_chime(), s1 + 0.15, 0.35)
     for i in range(4):  # strike-throughs
         add(buf, sfx_tick(), s2 + cue["s2b"] - 0.9 + i * 0.1, 0.18)
@@ -286,15 +293,24 @@ def effects(total: float, st, cue) -> np.ndarray:
     for i in range(8):
         add(buf, sfx_click(), s5 + 1.95 + i * 0.095, 0.16)
     add(buf, sfx_click(), s5 + 2.9, 0.45); add(buf, sfx_blip(2), s5 + 3.1, 0.25)
-    # scene 6: themes, scene 7: feature cards, scene 8: outro
-    add(buf, sfx_whoosh(0.5), s6, 0.18)
-    for i in range(1, 12):
-        add(buf, sfx_tick(), s6 + 0.55 + i * 0.23, 0.12)
+    # scene 6: Alt+W → switcher list → type "code" → Enter → the editor comes forward
+    add(buf, sfx_click(), s6 + 0.45, 0.5); add(buf, sfx_click(), s6 + 0.53, 0.5)
+    add(buf, sfx_whoosh(0.5), s6 + 0.95, 0.25); add(buf, sfx_pop(), s6 + 1.1, 0.35)
     for i in range(4):
-        add(buf, sfx_blip(i), s7 + 0.38 + i * 0.13, 0.16)
-    add(buf, sfx_click(), s8 + 0.45, 0.5)
-    add(buf, sfx_whoosh(0.5), s8 + 0.5, 0.2)
-    add(buf, sfx_chime(), s8 + 1.0, 0.4)
+        add(buf, sfx_click(), s6 + 1.81 + i * 0.125, 0.18)
+    add(buf, sfx_tick(), s6 + 1.83, 0.14); add(buf, sfx_tick(), s6 + 1.96, 0.14)
+    add(buf, sfx_click(), s6 + 2.7, 0.5)
+    add(buf, sfx_whoosh(0.5), s6 + 2.9, 0.2); add(buf, sfx_blip(5), s6 + 3.15, 0.25)
+    # scene 7: themes, scene 8: feature cards, scene 9: outro
+    add(buf, sfx_whoosh(0.5), s7, 0.18)
+    step = theme_step(scenes[6])
+    for i in range(1, THEMES):
+        add(buf, sfx_tick(), s7 + 0.55 + i * step, 0.11)
+    for i in range(4):
+        add(buf, sfx_blip(i), s8 + 0.38 + i * 0.13, 0.16)
+    add(buf, sfx_click(), s9 + 0.45, 0.5)
+    add(buf, sfx_whoosh(0.5), s9 + 0.5, 0.2)
+    add(buf, sfx_chime(), s9 + 1.0, 0.4)
     return buf
 
 
@@ -315,13 +331,13 @@ def main() -> None:
     for sc, off, clip in placements:
         add(voice, clip / (np.max(np.abs(clip)) + 1e-9), starts[sc] + off, 0.8)
 
-    mus = music(total, drums_from=starts[2], drums_to=starts[7] + 0.3)
+    mus = music(total, drums_from=starts[2], drums_to=starts[8] + 0.3)
     mus /= np.max(np.abs(mus)) + 1e-9
     # duck the music under the narration
     active = (np.abs(voice) > 0.02).astype(np.float32)
     duck = 1 - 0.55 * np.clip(smooth(smooth(active, 0.25), 0.25) * 3, 0, 1)
     fade = np.minimum(1, t_axis(total) / 1.2) * np.clip((total - t_axis(total)) / 2.0, 0, 1)
-    mix = voice + mus * 0.32 * duck * fade + effects(total, starts, cues)
+    mix = voice + mus * 0.32 * duck * fade + effects(total, starts, cues, scenes)
     mix = np.tanh(mix * 1.1) / np.tanh(1.1)
     mix *= 0.89 / (np.max(np.abs(mix)) + 1e-9)
 

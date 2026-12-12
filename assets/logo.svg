@@ -1,23 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Flit</title>
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1d2030"/>
-      <stop offset="100%" stop-color="#0c0d14"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a3478"/>
+      <stop offset="0.55" stop-color="#191a3d"/>
+      <stop offset="1" stop-color="#2a1538"/>
     </linearGradient>
-    <radialGradient id="glow1" cx="25%" cy="20%" r="60%">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+    <radialGradient id="glowBlue" cx="0.22" cy="0.18" r="0.7">
+      <stop offset="0" stop-color="#5b8cff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow2" cx="80%" cy="82%" r="55%">
-      <stop offset="0%" stop-color="#f472b6" stop-opacity="0.38"/>
-      <stop offset="100%" stop-color="#f472b6" stop-opacity="0"/>
+    <radialGradient id="glowPink" cx="0.86" cy="0.9" r="0.62">
+      <stop offset="0" stop-color="#f064b4" stop-opacity="0.62"/>
+      <stop offset="1" stop-color="#f064b4" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e4e8ff"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f7dff"/>
+      <stop offset="1" stop-color="#a855f7"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#090b1f" flood-opacity="0.45"/>
+    </filter>
   </defs>
-  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#bg)"/>
-  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#glow1)"/>
-  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#glow2)"/>
-  <rect x="11" y="11" width="106" height="106" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="2"/>
-  <path d="M40 32h48a16 16 0 0 1 16 16v24a16 16 0 0 1-16 16H56l-18 14 4-14h-2a16 16 0 0 1-16-16V48a16 16 0 0 1 16-16z" fill="#f4f7ff" fill-opacity="0.96"/>
-  <path d="M64 42l4.5 13.5L82 60l-13.5 4.5L64 78l-4.5-13.5L46 60l13.5-4.5z" fill="#3b82f6"/>
-  <path d="M84 42l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ec4899"/>
+  <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#tile)"/>
+  <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#glowBlue)"/>
+  <rect x="16" y="16" width="224" height="224" rx="58" fill="url(#glowPink)"/>
+  <rect x="17.5" y="17.5" width="221" height="221" rx="56.5" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="3"/>
+  <!-- a speed streak: the bubble flits in from the lower left -->
+  <path d="M38 164 L80 124" stroke="url(#trail)" stroke-width="8" stroke-linecap="round" opacity="0.6"/>
+  <!-- bubble whose tail sweeps back like a motion trail -->
+  <path filter="url(#shadow)" fill="url(#bubble)"
+        d="M138 62 H158 A42 42 0 0 1 200 104 V112 A42 42 0 0 1 158 154 H134
+           C110 154 86 170 62 200 C76 174 92 154 96 126 V104 A42 42 0 0 1 138 62 Z"/>
+  <!-- the AI spark -->
+  <path fill="url(#spark)" d="M148 80 C150.5 97 155 101.5 172 104 C155 106.5 150.5 111 148 128 C145.5 111 141 106.5 124 104 C141 101.5 145.5 97 148 80 Z"/>
+  <path fill="#f472b6" d="M180 70 C181 76.5 182.5 78 189 79 C182.5 80 181 81.5 180 88 C179 81.5 177.5 80 171 79 C177.5 78 179 76.5 180 70 Z"/>
 </svg>

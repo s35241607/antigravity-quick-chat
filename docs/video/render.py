@@ -98,7 +98,7 @@ def encode_webp(frame_dir: Path, out: Path, fps: int, width: int, quality: int) 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stills", nargs="*", type=float)
-    ap.add_argument("--stills-dir", default=str(Path(tempfile.gettempdir()) / "qc-intro-stills"))
+    ap.add_argument("--stills-dir", default=str(Path(tempfile.gettempdir()) / "flit-intro-stills"))
     ap.add_argument("--webp-fps", type=int, default=60)
     ap.add_argument("--webp-width", type=int, default=1280)
     ap.add_argument("--webp-quality", type=int, default=70)
@@ -109,7 +109,7 @@ def main() -> None:
         print("stills ->", args.stills_dir)
         return
 
-    tmp = Path(tempfile.mkdtemp(prefix="qc-intro-"))
+    tmp = Path(tempfile.mkdtemp(prefix="flit-intro-"))
     try:
         n = int(round(duration() * FPS))
         chunk = -(-n // WORKERS)

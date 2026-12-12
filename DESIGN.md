@@ -1,12 +1,12 @@
-# DESIGN.md — Antigravity Quick Chat Design System & UX Guidelines
+# DESIGN.md — Flit Design System & UX Guidelines
 
-This document defines the visual language, interaction standards, and layout invariants for **Antigravity Quick Chat** (both the WebView2 Vue UI and native WinForms overlays). Every new view, modal, card, or native overlay MUST follow these rules so the product feels cohesive across all 18 themes and all zoom levels.
+This document defines the visual language, interaction standards, and layout invariants for **Flit** (both the WebView2 Vue UI and native WinForms overlays). Every new view, modal, card, or native overlay MUST follow these rules so the product feels cohesive across all 18 themes and all zoom levels.
 
 ---
 
 ## 1. Product Philosophy
 
-Antigravity Quick Chat is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E` / `Alt+W`) modeled after calm, high-density desktop tools:
+Flit is a **keyboard-first Windows floating productivity launcher** (`Alt+Space` / `Alt+E` / `Alt+W`) modeled after calm, high-density desktop tools:
 
 - **Zero-friction invocation**: Instant popup, immediate composer focus, full keyboard operability (`↑/↓`, `Tab`, `Enter`, `1–9`, `Esc`).
 - **Calm, glanceable hierarchy**: Dark/light surface elevation + subtle specular highlights (`--specular`) + restrained accent color (`--skin-accent`). Avoid loud gradients, bloated headers, or nested scrolling sidebars.
@@ -16,11 +16,11 @@ Antigravity Quick Chat is a **keyboard-first Windows floating productivity launc
 
 ## 2. Color & Theme Architecture (18 Skins)
 
-All themes live in `sidecars/quick-chat/ui_src/src/styles/main.css` (9 Dark + 9 Light) and MUST stay synchronized across three places whenever a skin is added or updated:
+All themes live in `app/ui_src/src/styles/main.css` (9 Dark + 9 Light) and MUST stay synchronized across three places whenever a skin is added or updated:
 
-1. `sidecars/quick-chat/ui_src/src/styles/main.css` (`[data-theme='<id>']`)
-2. `sidecars/quick-chat/ui_src/src/types.ts` (`ThemeSkin` & `THEME_SKINS`)
-3. `sidecars/quick-chat/storage.py` (`DARK_SKINS` / `LIGHT_SKINS`) & `sidecars/quick-chat/selection_tooltip.py` (`SKIN_PALETTES`)
+1. `app/ui_src/src/styles/main.css` (`[data-theme='<id>']`)
+2. `app/ui_src/src/types.ts` (`ThemeSkin` & `THEME_SKINS`)
+3. `app/storage.py` (`DARK_SKINS` / `LIGHT_SKINS`) & `app/selection_tooltip.py` (`SKIN_PALETTES`)
 
 ### Semantic Tokens Only
 **Never hardcode hex colors inside Vue components** (except user-selectable preset badge palettes). Always consume semantic tokens:
@@ -115,7 +115,7 @@ UI zoom is applied via `document.documentElement.style.zoom`, optionally paired 
 
 ## 6. Motion, Ambience & Glass
 
-Effects must stay calm and cost nothing while Quick Chat is hidden or idle.
+Effects must stay calm and cost nothing while Flit is hidden or idle.
 
 ### Motion
 - **Tokens** (`main.css` `:root`): `--ease-out`, `--ease-spring`, `--dur-fast` (`120ms`), `--dur-base` (`180ms`), `--dur-slow` (`320ms`). Use them instead of ad-hoc timings.
@@ -133,10 +133,10 @@ Effects must stay calm and cost nothing while Quick Chat is hidden or idle.
 - `ThemeAmbience.vue` draws one layer behind the content (`pointer-events: none`, `contain: strict`), at full motion only, never in the `contrast` theme.
 - One effect per theme family: aurora drift, falling sakura petals (both sakura themes), terminal scanlines with a slow sweep, cyberpunk scanlines with a rare neon flicker, twinkling stars (midnight, oled), and a slow glow breathe for the rest.
 - Keep it faint: solid shapes (blobs, petals) at most `0.25` opacity, small points (stars) at most `0.45`; layers that reuse the theme's own faint `--skin-glow` may go to about `0.55`.
-- Paused (`.idle`) whenever Quick Chat is not the foreground window, by `data-paused` when hidden, and while Settings is open (the blurred modal backdrop would repaint every frame); the Appearance card plays the effect in its thumbnail instead, at a faster tempo, only while hovered or focused.
+- Paused (`.idle`) whenever Flit is not the foreground window, by `data-paused` when hidden, and while Settings is open (the blurred modal backdrop would repaint every frame); the Appearance card plays the effect in its thumbnail instead, at a faster tempo, only while hovered or focused.
 
 ### Glass (`glassBackdrop`, off by default)
 - Windows 11 22H2+ acrylic (`DWMSBT_TRANSIENTWINDOW`, the flyout material) behind the page. It shows only while the window is active; Windows draws a flat fallback colour otherwise.
-- Only the window background lets it through: `#app` at 80% `--bg-root` (under the shell, so a parked shell still shows the tint) and the action bar at 86% `--bg-surface`. Cards, bubbles, the composer, popovers and modals stay opaque for legibility.
+- Only the window background lets it through: `#app` at 80% `--bg-root` (under the shell, so a parked shell still shows the tint) and the action bar at 86% `--bg-surface`. The preset header (`.hero-row`) is a 5% veil of `--text-primary` over that tint, so it reads as a frosted card. Cards, bubbles, the composer, popovers and modals stay opaque for legibility.
 - Order: the page sets `html[data-glass]` only after the host reports glass active, and turning it off goes opaque before calling the host. Never a see-through page over an opaque window.
 - Off in the `contrast` theme. While glass is on, WebView2 renders text with grayscale smoothing instead of ClearType; the setting's description says text edges get slightly softer (`文字邊緣略柔和`) and its tooltip names the cause.

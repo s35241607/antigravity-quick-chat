@@ -1,0 +1,3806 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import {
+  AppWindow,
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  CornerDownLeft,
+  Eraser,
+  ExternalLink,
+  Globe,
+  History,
+  FileAudio,
+  FileCode2,
+  FileText,
+  FileVideo,
+  Paperclip,
+  Minus,
+  Moon,
+  Palette,
+  Pin,
+  PinOff,
+  Plus,
+  Puzzle,
+  Settings,
+  Sun,
+  Terminal,
+  Wrench,
+  X,
+} from 'lucide-vue-next'
+import MessageBubble from './components/MessageBubble.vue'
+import ThemeSkinCard from './components/ThemeSkinCard.vue'
+import HistoryPanel from './components/HistoryPanel.vue'
+import ShortcutsHelp from './components/ShortcutsHelp.vue'
+import PresetIcon from './components/PresetIcon.vue'
+import SelectionActionBar from './components/SelectionActionBar.vue'
+import SettingsModal from './components/SettingsModal.vue'
+import ThemeAmbience from './components/ThemeAmbience.vue'
+import WindowSwitcherList from './components/WindowSwitcherList.vue'
+import { DEFAULT_MODELS, DEFAULT_SETTINGS } from './defaults'
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_KIND_LABEL,
+  formatBytes,
+  useImageAttachments,
+} from './composables/useImageAttachments'
+import { useQuota } from './composables/useQuota'
+import { callApi, hasBridge, onBridgeError } from './utils/bridge'
+import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
+import ModelSelect from './components/ModelSelect.vue'
+import { useSlashCommands } from './composables/useSlashCommands'
+import { useWindowSwitcher } from './composables/useWindowSwitcher'
+import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
+import { buildCalcResult } from './utils/localTools'
+import {
+  REVEAL_INTERVAL_MS,
+  ambienceEnabled,
+  resolveMotion,
+  revealStep,
+  takeChars,
+} from './utils/motion'
+import { parseTranslation } from './utils/translationParser'
+import { stopSpeaking, toggleSpeak } from './utils/tts'
+import { DEFAULT_SELECTION_ACTIONS, DEFAULT_WEB_SHORTCUTS } from './utils/webShortcuts'
+import {
+  THEME_SKINS,
+  type AppSettings,
+  type ChatMessage,
+  type ExternalPluginMeta,
+  type HostActionPayload,
+  type ImageAttachment,
+  type InstantSuggestion,
+  type LocalToolResult,
+  type ModelOption,
+  type MotionLevel,
+  type Preset,
+  type SelectionAction,
+  type StreamEventPayload,
+  type ThemeSkin,
+  type WindowMode,
+  engineOfModel,
+} from './types'
+
+const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
+const models = ref<ModelOption[]>([...DEFAULT_MODELS])
+const engineIcons = ref<Record<string, string>>({})
+const externalPlugins = ref<ExternalPluginMeta[]>([])
+const pluginsDir = ref('')
+
+const messagesByPreset = reactive<Record<string, ChatMessage[]>>({})
+const streamingByPreset = reactive<Record<string, boolean>>({})
+const warmStateByPreset = reactive<Record<string, 'idle' | 'warming' | 'warm'>>({})
+const modelOverrideByPreset = reactive<Record<string, string>>({})
+// Saved-history conversation id per preset; a new one after 清空對話.
+const conversationIdByPreset = reactive<Record<string, string>>({})
+function newConversationId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+const historyByPreset = reactive<Record<string, string[]>>({})
+const historyCursorByPreset = reactive<Record<string, number>>({})
+
+const inputText = ref('')
+const {
+  pendingImages,
+  isDraggingFile,
+  fileInputRef,
+  previewImageSrc,
+  openImagePreview,
+  closeImagePreview,
+  openFilePicker,
+  handlePaste,
+  handleFileInputChange,
+  handleDragOver,
+  handleDrop,
+  removePendingImage,
+} = useImageAttachments({ showToast, focusInput })
+const isMultiline = ref(false)
+const showSettings = ref(false)
+const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
+const showSkinMenu = ref(false)
+const showHistory = ref(false)
+const showShortcuts = ref(false)
+const historyPanelRef = ref<InstanceType<typeof HistoryPanel> | null>(null)
+const pendingSelection = ref('')
+const hasPrevWindow = ref(true)
+const hotkeyError = ref<string | null>(null)
+const translateHotkeyError = ref<string | null>(null)
+const switchHotkeyError = ref<string | null>(null)
+const needsLogin = ref(false)
+const toastText = ref('')
+const chatScrollRef = ref<HTMLElement | null>(null)
+// True when the user scrolled up away from the latest message (shows 回到最新).
+const awayFromBottom = ref(false)
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+
+const activePreset = computed<Preset>(() => {
+  return (
+    settings.value.presets.find((p) => p.id === settings.value.activePresetId) ||
+    settings.value.presets[0]
+  )
+})
+
+const currentMessages = computed<ChatMessage[]>(() => {
+  const pid = activePreset.value?.id || 'default'
+  if (!messagesByPreset[pid]) messagesByPreset[pid] = []
+  return messagesByPreset[pid]
+})
+
+const isStreaming = computed(() => Boolean(streamingByPreset[activePreset.value?.id || '']))
+const activeModelSlug = computed(() => {
+  const pid = activePreset.value?.id || ''
+  return modelOverrideByPreset[pid] || activePreset.value?.model || settings.value.defaultModel
+})
+
+const { activeFamily, activeEffort } = useModelFamilies(models, activeModelSlug)
+
+
+const activeSkin = computed(() => {
+  return THEME_SKINS.find((s) => s.id === settings.value.theme) || THEME_SKINS[0]
+})
+
+const darkSkins = computed(() => THEME_SKINS.filter((s) => !s.isLight))
+const lightSkins = computed(() => THEME_SKINS.filter((s) => s.isLight))
+
+const {
+  quotaGroups,
+  refreshingQuota,
+  handleRefreshQuota,
+  setQuota,
+  quotaAgeMs,
+} = useQuota()
+
+const {
+  zoomPreviewDirty,
+  applyZoom,
+  adjustZoom,
+  resetZoom,
+  previewZoom: handlePreviewZoom,
+  revertZoomPreview,
+} = useZoom(settings, showToast)
+
+// Theme, motion level, ambient effects and glass (further down) shown while Settings is
+// open but not saved (null = the saved one).
+const themePreview = ref<ThemeSkin | null>(null)
+const motionPreview = ref<MotionLevel | null>(null)
+const ambiencePreview = ref<boolean | null>(null)
+
+function handlePreviewTheme(skinId: ThemeSkin) {
+  themePreview.value = skinId
+  const generation = themeGeneration
+  void withThemeReveal(() => {
+    // Runs a frame later: a cancel or save in between has the last word.
+    if (generation === themeGeneration) document.documentElement.setAttribute('data-theme', skinId)
+  })
+  void callApi('preview_theme', skinId)
+}
+
+// Position of the last press: where a theme change spreads from.
+let lastPointer: { x: number; y: number } | null = null
+// Bumped by applyTheme(), so a preview still waiting for its frame cannot undo it.
+let themeGeneration = 0
+
+interface ViewTransitionLike {
+  ready: Promise<void>
+  updateCallbackDone: Promise<void>
+  finished: Promise<void>
+  skipTransition: () => void
+}
+type ViewTransitionStart = (update: () => Promise<void>) => ViewTransitionLike
+let themeTransition: ViewTransitionLike | null = null
+
+/**
+ * Run `update` (a theme change) as a circle spreading from the last press, with the
+ * View Transitions API; full motion only. The update runs once the old look has been
+ * captured (next frame): the promise resolves after it. Percent coordinates keep the
+ * centre right under the CSS zoom on <html>.
+ */
+function withThemeReveal(update: () => void): Promise<void> {
+  const start = (document as unknown as { startViewTransition?: ViewTransitionStart })
+    .startViewTransition
+  // Under glass both snapshots are see-through: stacked inside the circle they would
+  // look denser than either theme, then jump when the old one goes; and leaving the
+  // contrast theme turns glass on halfway through. With glass enabled, switch at once.
+  if (!start || effectiveMotion.value !== 'full' || windowHidden || glassEnabled.value) {
+    update()
+    return Promise.resolve()
+  }
+  const vw = window.innerWidth || 1
+  const vh = window.innerHeight || 1
+  const x = (((lastPointer?.x ?? vw / 2) / vw) * 100).toFixed(2)
+  const y = (((lastPointer?.y ?? 0) / vh) * 100).toFixed(2)
+  const transition = start.call(document, async () => {
+    update()
+    await nextTick()
+  })
+  themeTransition = transition
+  transition.finished
+    .catch(() => {})
+    .then(() => {
+      if (themeTransition === transition) themeTransition = null
+    })
+  transition.ready
+    .then(() => {
+      document.documentElement.animate(
+        // 142% of the reference radius reaches the farthest corner from any centre.
+        { clipPath: [`circle(0% at ${x}% ${y}%)`, `circle(142% at ${x}% ${y}%)`] },
+        {
+          duration: 460,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        }
+      )
+    })
+    .catch(() => {})
+  return transition.updateCallbackDone.catch(() => {})
+}
+
+function handlePreviewMotion(level: MotionLevel) {
+  motionPreview.value = level
+}
+
+// Effective motion level (DESIGN.md "Motion"): the setting, lowered by the system
+// "reduce motion" preference and by the contrast theme. Styles read <html data-motion>.
+const reducedMotionQuery =
+  typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null
+const systemReducedMotion = ref(Boolean(reducedMotionQuery?.matches))
+function handleReducedMotionChange(e: MediaQueryListEvent) {
+  systemReducedMotion.value = e.matches
+}
+const effectiveMotion = computed<MotionLevel>(() =>
+  resolveMotion(
+    motionPreview.value ?? settings.value.motionLevel,
+    themePreview.value ?? settings.value.theme,
+    systemReducedMotion.value
+  )
+)
+watch(
+  effectiveMotion,
+  (level) => {
+    document.documentElement.dataset.motion = level
+  },
+  { immediate: true }
+)
+
+// Optional per-theme background (ThemeAmbience.vue): off by default, full motion only,
+// and still whenever Flit is not the foreground window.
+const ambienceOn = computed(() =>
+  ambienceEnabled(ambiencePreview.value ?? settings.value.ambientEffects, effectiveMotion.value)
+)
+const ambienceSkin = computed(() => themePreview.value ?? settings.value.theme)
+const windowFocused = ref(typeof document.hasFocus === 'function' ? document.hasFocus() : true)
+function handleWindowFocus() {
+  windowFocused.value = true
+}
+function handleWindowBlur() {
+  windowFocused.value = false
+}
+
+function handlePreviewAmbience(on: boolean) {
+  ambiencePreview.value = on
+}
+
+// Windows 11 acrylic (DESIGN.md "Glass"): the host shows it behind the page, and the
+// page turns see-through (html[data-glass]) only once the host reports it on. Off:
+// opaque first, then the host call. Never a see-through page over an opaque window.
+const glassSupported = ref(false)
+const appVersion = ref('')
+const glassPreview = ref<boolean | null>(null)
+const glassActive = ref(false)
+/** The setting (or its preview) is on and Windows can show it; the theme may still veto. */
+const glassEnabled = computed(
+  () => glassSupported.value && (glassPreview.value ?? settings.value.glassBackdrop) === true
+)
+const glassWanted = computed(() => glassEnabled.value && ambienceSkin.value !== 'contrast')
+let glassRequest = 0
+watch(glassWanted, async (on) => {
+  const request = ++glassRequest
+  if (!on) glassActive.value = false
+  const res = await callApi('set_glass', on)
+  if (request === glassRequest) glassActive.value = on && res?.active === true
+})
+watch(
+  glassActive,
+  (on) => {
+    document.documentElement.toggleAttribute('data-glass', on)
+  },
+  { immediate: true }
+)
+
+function handlePreviewGlass(on: boolean) {
+  glassPreview.value = on
+}
+
+// The host calls this right before it hides the window (app.py _park_page_for_hide).
+// WebView2 keeps the page "visible" while hidden, so land buffered text, pause every
+// animation, and park the shell transparent so the next show fades in instead of
+// flashing the previous frame. Returns 1 when the page changed what it shows.
+function handleWillHide(): number {
+  windowHidden = true
+  themeTransition?.skipTransition() // a hidden page renders no frames to finish it
+  flushDeltas()
+  // Shown again, Flit opens on the chat with the draft back, not on the switcher.
+  const leftSwitcher = windowSwitcher.active.value
+  windowSwitcher.exit()
+  const root = document.documentElement
+  root.dataset.paused = ''
+  if (effectiveMotion.value === 'off') return leftSwitcher ? 1 : 0
+  root.dataset.enter = 'pre'
+  return 1
+}
+
+let enterTimer = 0
+/** Undo handleWillHide: resume animations, and play the summon fade if the shell was parked. */
+function revealShell() {
+  windowHidden = false
+  const root = document.documentElement
+  if (root.dataset.paused !== undefined) delete root.dataset.paused
+  if (root.dataset.enter !== 'pre') return
+  root.dataset.enter = 'run'
+  window.clearTimeout(enterTimer)
+  enterTimer = window.setTimeout(() => {
+    if (root.dataset.enter === 'run') delete root.dataset.enter
+  }, 400)
+}
+
+// Any press means the window is in use: never leave it parked (see handleWillHide).
+function handlePointerDownCapture(e: PointerEvent) {
+  lastPointer = { x: e.clientX, y: e.clientY }
+  revealShell()
+}
+
+function handleKeyDownCapture() {
+  lastPointer = null // a keyboard-chosen theme spreads from the top centre
+  revealShell()
+}
+
+// Composer border: flowing while the active preset generates, one soft flash when it ends.
+const justDone = ref(false)
+let justDoneTimer = 0
+watch(
+  () => [activePreset.value?.id, isStreaming.value] as const,
+  ([pid, streaming], [prevPid, wasStreaming]) => {
+    if (streaming) {
+      justDone.value = false
+      return
+    }
+    if (pid !== prevPid || !wasStreaming || effectiveMotion.value !== 'full') return
+    const last = currentMessages.value[currentMessages.value.length - 1]
+    if (!last || last.error) return
+    justDone.value = true
+    window.clearTimeout(justDoneTimer)
+    justDoneTimer = window.setTimeout(() => (justDone.value = false), 700)
+  }
+)
+
+watch(showSettings, (open) => {
+  if (open) {
+    modelSelectRef.value?.close()
+    showSkinMenu.value = false
+    showHistory.value = false
+  }
+})
+
+function handleCloseSettings() {
+  showSettings.value = false
+  // Revert previewed theme, motion, ambience, glass and zoom back to saved values if user cancelled
+  themePreview.value = null
+  motionPreview.value = null
+  ambiencePreview.value = null
+  glassPreview.value = null
+  applyTheme()
+  void callApi('preview_theme', settings.value.theme)
+  revertZoomPreview()
+  focusInput()
+}
+
+const statusLabel = computed(() => {
+  if (isStreaming.value) return '回覆中…'
+  const st = warmStateByPreset[activePreset.value?.id || '']
+  if (st === 'warming') return '預熱快取中…'
+  if (st === 'warm') return '快取就緒'
+  return 'Flit'
+})
+
+const hotkeyParts = computed(() =>
+  (settings.value.hotkey || 'Alt+Space').split('+').map((s) => s.trim())
+)
+
+const {
+  slashActiveIdx,
+  slashPaletteRef,
+  slashPaletteItems,
+  windowSwitcherCommand,
+  windowSwitcherQuery,
+  instantSuggestions,
+  handleSlashMouseMove,
+  executeSlashPaletteItem,
+  tryRunSlashInput,
+} = useSlashCommands({
+  settings,
+  externalPlugins,
+  inputText,
+  activePreset,
+  handleClear,
+  handleSend,
+  handleCopy,
+  openExternalUrl,
+  appendLocalToolCard,
+  selectPreset,
+  showToast,
+  resizeTextarea,
+  focusInput,
+})
+
+const windowSwitcher = useWindowSwitcher({
+  query: windowSwitcherQuery,
+  command: windowSwitcherCommand,
+  inputText,
+  resizeTextarea,
+  focusInput,
+  showToast,
+  latestReplyText: () => getLatestAssistantReply()?.primaryText ?? '',
+})
+// Template refs unwrap only at the top level of the setup scope.
+const switcherActive = windowSwitcher.active
+const switcherEntries = windowSwitcher.entries
+const switcherIdx = windowSwitcher.activeIdx
+const switcherLoading = windowSwitcher.loading
+
+// Ctrl+Enter in the switcher pastes the latest reply: dim its hint when there is none.
+const hasReplyToPaste = computed(() =>
+  currentMessages.value.some((m) => m.role === 'assistant' && !m.streaming && !m.error && Boolean(m.content))
+)
+
+const canSend = computed(() =>
+  Boolean(inputText.value.trim() || pendingImages.value.length > 0)
+)
+
+function selectModel(slug: string, toastMsg = '已切換模型') {
+  const pid = activePreset.value?.id || ''
+  modelOverrideByPreset[pid] = slug
+  warmStateByPreset[pid] = 'idle'
+  void callApi('clear_session', pid)
+  showToast(toastMsg)
+}
+
+function cycleModelEffort() {
+  const fam = activeFamily.value
+  if (!fam || fam.options.length <= 1) {
+    showToast('目前模型無思考程度選項')
+    return
+  }
+  const curIdx = fam.options.findIndex((o) => o.effort === activeEffort.value)
+  const next = fam.options[(curIdx + 1) % fam.options.length]
+  if (!next) return
+  selectModel(next.slug, `${fam.label} · ${effortLabel(next.effort)}`)
+}
+
+async function selectSkin(skinId: ThemeSkin) {
+  await withThemeReveal(() => {
+    settings.value.theme = skinId
+    showSkinMenu.value = false
+    applyTheme()
+  })
+  await callApi('save_settings', settings.value)
+  const meta = THEME_SKINS.find((s) => s.id === skinId)
+  if (meta) showToast(`已切換「${meta.name}」`)
+  focusInput()
+}
+
+function showToast(msg: string) {
+  toastText.value = msg
+  window.setTimeout(() => {
+    if (toastText.value === msg) toastText.value = ''
+  }, 1700)
+}
+
+function applyTheme() {
+  themeGeneration++
+  document.documentElement.setAttribute('data-theme', settings.value.theme || 'midnight')
+}
+
+watch(
+  () => settings.value.theme,
+  () => applyTheme(),
+  { immediate: true }
+)
+
+function handleChatScroll() {
+  const el = chatScrollRef.value
+  if (!el) return
+  awayFromBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight > 140
+}
+
+// Content can shrink or change without a scroll event (regenerate, clear,
+// switching preset), so re-check whether the jump button is still needed.
+watch(
+  () => [activePreset.value.id, currentMessages.value.length],
+  () => nextTick(handleChatScroll)
+)
+
+function jumpToLatest() {
+  const el = chatScrollRef.value
+  if (!el) return
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
+
+function scrollToBottom(force = false) {
+  nextTick(() => {
+    const el = chatScrollRef.value
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    if (force || nearBottom) {
+      el.scrollTop = el.scrollHeight
+      awayFromBottom.value = false
+    } else {
+      handleChatScroll()
+    }
+  })
+}
+
+function resizeTextarea() {
+  nextTick(() => {
+    const el = textareaRef.value
+    if (!el) return
+    el.style.height = '22px'
+    const nextH = Math.min(Math.max(el.scrollHeight, 22), 136)
+    el.style.height = `${nextH}px`
+    isMultiline.value = nextH > 26
+  })
+}
+
+function focusInput() {
+  nextTick(() => {
+    textareaRef.value?.focus()
+  })
+}
+
+function selectPreset(id: string) {
+  settings.value.activePresetId = id
+  modelSelectRef.value?.close()
+  showSkinMenu.value = false
+  scrollToBottom(true)
+  focusInput()
+  if (hasBridge() && warmStateByPreset[id] !== 'warm' && warmStateByPreset[id] !== 'warming') {
+    void callApi('prewarm_preset', id, modelOverrideByPreset[id] || '')
+  }
+}
+
+
+// Sliding highlights (full motion; CSS hides them otherwise): one box glides between
+// preset tabs, another between rows of the / palette. offsetLeft / offsetTop are in
+// the same zoomed layout space as the box, so they stay right at any UI zoom.
+const presetStripRef = ref<HTMLElement | null>(null)
+const tabIndicator = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
+let tabObserver: ResizeObserver | null = null
+
+function updateTabIndicator() {
+  const tab = presetStripRef.value?.querySelector<HTMLElement>('.preset-tab.active')
+  if (!tab) {
+    tabIndicator.ready = false
+    return
+  }
+  tabIndicator.x = tab.offsetLeft
+  tabIndicator.y = tab.offsetTop
+  tabIndicator.w = tab.offsetWidth
+  tabIndicator.h = tab.offsetHeight
+  tabIndicator.ready = true
+}
+
+// A tab changes size when its busy dot appears or the zoom changes, and that moves the
+// tabs after it, so every tab is observed.
+function observePresetTabs() {
+  const strip = presetStripRef.value
+  if (!strip || typeof ResizeObserver === 'undefined') return
+  tabObserver ??= new ResizeObserver(() => updateTabIndicator())
+  tabObserver.disconnect()
+  strip.querySelectorAll('.preset-tab').forEach((el) => tabObserver?.observe(el))
+}
+
+watch(
+  () => [
+    settings.value.activePresetId,
+    settings.value.presets.map((p) => `${p.id}\u0000${p.name}\u0000${p.icon}`).join('\u0001'),
+  ],
+  () => {
+    observePresetTabs()
+    updateTabIndicator()
+  },
+  { flush: 'post' }
+)
+
+const slashHighlight = reactive({ x: 0, y: 0, w: 0, h: 0, ready: false })
+
+function updateSlashHighlight() {
+  const row = slashPaletteRef.value?.querySelector<HTMLElement>('.slash-row.active')
+  if (!row) {
+    slashHighlight.ready = false
+    return
+  }
+  slashHighlight.x = row.offsetLeft
+  slashHighlight.y = row.offsetTop
+  slashHighlight.w = row.offsetWidth
+  slashHighlight.h = row.offsetHeight
+  slashHighlight.ready = true
+}
+
+watch(
+  () => [slashActiveIdx.value, slashPaletteItems.value.map((i) => i.id).join('\u0001')],
+  () => {
+    if (!slashPaletteItems.value.length) slashHighlight.ready = false
+    else updateSlashHighlight()
+  },
+  { flush: 'post' }
+)
+
+// The keycaps of a bottom-bar hint light up when their shortcut is pressed.
+const flashingHint = ref('')
+let flashTimer = 0
+
+function flashHint(name: 'copy' | 'speak' | 'clear') {
+  if (effectiveMotion.value === 'off') return
+  flashingHint.value = ''
+  window.clearTimeout(flashTimer)
+  // Cleared for one frame so pressing the same shortcut again replays the flash.
+  requestAnimationFrame(() => {
+    flashingHint.value = name
+    flashTimer = window.setTimeout(() => (flashingHint.value = ''), 450)
+  })
+}
+
+async function handleClear() {
+  stopSpeaking()
+  flushDeltas() // a reply still typing out finishes (and is saved) before it goes
+  const pid = activePreset.value.id
+  messagesByPreset[pid] = []
+  streamingByPreset[pid] = false
+  warmStateByPreset[pid] = 'idle'
+  delete conversationIdByPreset[pid]
+  inputText.value = ''
+  pendingImages.value = []
+  resizeTextarea()
+  await callApi('clear_session', pid)
+  showToast(`已清空「${activePreset.value.name}」`)
+  focusInput()
+}
+
+function saveTurnToHistory(pid: string, reply: ChatMessage) {
+  if (!settings.value.saveHistory || !reply.content.trim()) return
+  const list = messagesByPreset[pid] || []
+  const idx = list.findIndex((m) => m.id === reply.id)
+  const user = idx > 0 ? list[idx - 1] : undefined
+  if (!user || user.role !== 'user') return
+  const conv = (conversationIdByPreset[pid] ||= newConversationId())
+  const preset = settings.value.presets.find((p) => p.id === pid)
+  void callApi('append_history', {
+    conv,
+    preset: pid,
+    presetName: preset?.name || pid,
+    model: modelOverrideByPreset[pid] || preset?.model || settings.value.defaultModel,
+    ts: Date.now(),
+    user: user.content,
+    assistant: reply.content,
+    attachments: user.images?.map((a) => a.name),
+  })
+}
+
+function toggleHistory() {
+  showHistory.value = !showHistory.value
+  showSkinMenu.value = false
+  modelSelectRef.value?.close()
+}
+
+function useHistoryText(text: string) {
+  showHistory.value = false
+  inputText.value = text
+  void nextTick(() => {
+    resizeTextarea()
+    focusInput()
+  })
+}
+
+function openMarkdownLink(url: string) {
+  let host = '網頁'
+  try {
+    host = new URL(url).host || host
+  } catch {
+    return
+  }
+  void openExternalUrl(url, host)
+}
+
+async function openExternalUrl(url: string, label = '網頁') {
+  if (!url) return
+  if (hasBridge()) {
+    const res = await callApi('open_url', url)
+    if (!res?.ok) {
+      if (res) showToast(res.error || '無法開啟網址')
+      return
+    }
+  } else {
+    window.open(url, '_blank', 'noopener')
+  }
+  showToast(`已開啟「${label}」`)
+  if (!settings.value.alwaysOnTop) {
+    window.setTimeout(() => handleHide(), 120)
+  }
+}
+
+function appendLocalToolCard(userLabel: string, result: LocalToolResult) {
+  const pid = activePreset.value.id
+  if (!messagesByPreset[pid]) messagesByPreset[pid] = []
+  messagesByPreset[pid].push(
+    {
+      id: `u-tool-${Date.now()}`,
+      role: 'user',
+      content: userLabel,
+      actionLabel: '本地工具',
+      timestamp: Date.now(),
+    },
+    {
+      id: `a-tool-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      role: 'assistant',
+      content: result.primaryCopy || '',
+      toolResult: result,
+      timestamp: Date.now(),
+    }
+  )
+  scrollToBottom(true)
+}
+
+async function handleInstantOpen(s: InstantSuggestion) {
+  if (!s.url) return
+  await openExternalUrl(s.url, s.badge)
+  inputText.value = ''
+  resizeTextarea()
+}
+
+async function handleInstantCopy(s: InstantSuggestion) {
+  if (!s.copyValue) return
+  await handleCopy(s.copyValue)
+  showToast(`已複製 ${s.badge}`)
+  if (settings.value.hideAfterCopy) {
+    window.setTimeout(() => handleHide(), 120)
+  }
+}
+
+function handleInstantExpand(s: InstantSuggestion) {
+  if (!s.toolResult) return
+  appendLocalToolCard(inputText.value.trim(), s.toolResult)
+  inputText.value = ''
+  resizeTextarea()
+  focusInput()
+}
+
+
+async function handleReloadPlugins() {
+  const list = await callApi('reload_plugins')
+  if (Array.isArray(list)) {
+    externalPlugins.value = list
+    showToast(`已重新載入 ${list.length} 個外部外掛`)
+  }
+}
+
+
+async function handleSend(
+  prefill?: string,
+  options?: { displayContent?: string; actionLabel?: string; images?: ImageAttachment[] }
+) {
+  // "/w …" is the window switcher's search box, never a message (e.g. the send button).
+  if (prefill === undefined && windowSwitcher.active.value) {
+    void windowSwitcher.pick(windowSwitcher.activeIdx.value, 'switch')
+    return
+  }
+  const rawInput = (prefill !== undefined ? prefill : inputText.value).trim()
+  const attached = prefill !== undefined ? [...(options?.images ?? [])] : [...pendingImages.value]
+
+  if (!rawInput && attached.length === 0) return
+
+  if (prefill === undefined && attached.length === 0) {
+    if (rawInput.startsWith('/')) {
+      const handled = await tryRunSlashInput(rawInput)
+      if (handled) return
+    }
+    if (rawInput.startsWith('=') && rawInput.length > 1) {
+      const calcRes = buildCalcResult(rawInput.slice(1))
+      if (calcRes && calcRes.primaryCopy) {
+        appendLocalToolCard(rawInput, calcRes)
+        await handleCopy(calcRes.primaryCopy)
+        showToast(`已計算並複製：${calcRes.primaryCopy}`)
+        inputText.value = ''
+        resizeTextarea()
+        focusInput()
+        return
+      }
+    }
+  }
+
+  // If user typed a custom instruction while a selection bar is active, combine them cleanly
+  let promptToSend = rawInput
+  let displayContent = options?.displayContent ?? rawInput
+  let actionLabel = options?.actionLabel
+  if (prefill === undefined && pendingSelection.value.trim() && rawInput) {
+    const sel = pendingSelection.value.trim()
+    promptToSend = `${rawInput}\n\n---\n${sel}`
+    displayContent = sel
+    actionLabel = rawInput
+    pendingSelection.value = ''
+  }
+
+  const pid = activePreset.value.id
+  if (streamingByPreset[pid]) return
+
+  const effectiveText =
+    promptToSend ||
+    (attached.every((a) => (a.kind ?? 'image') === 'image')
+      ? pid === 'translate'
+        ? '請辨識並翻譯這張圖片中的所有文字。'
+        : '請說明這張圖片的內容。'
+      : pid === 'translate'
+        ? '請翻譯附加檔案的內容。'
+        : '請閱讀附加的檔案並整理重點。')
+
+  // Save to per-preset prompt history for Up-arrow recall
+  if (rawInput && prefill === undefined) {
+    if (!historyByPreset[pid]) historyByPreset[pid] = []
+    const hist = historyByPreset[pid]
+    if (hist[hist.length - 1] !== rawInput) {
+      hist.push(rawInput)
+      if (hist.length > 30) hist.shift()
+    }
+    historyCursorByPreset[pid] = hist.length
+  }
+
+  if (!messagesByPreset[pid]) messagesByPreset[pid] = []
+
+  const userMsg: ChatMessage = {
+    id: `u-${Date.now()}`,
+    role: 'user',
+    content: displayContent || effectiveText,
+    actionLabel,
+    images: attached.length ? attached : undefined,
+    timestamp: Date.now(),
+    request: { prompt: effectiveText, images: attached.length ? attached : undefined },
+  }
+  const assistantMsgId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const assistantMsg: ChatMessage = {
+    id: assistantMsgId,
+    role: 'assistant',
+    content: '',
+    streaming: true,
+    timestamp: Date.now(),
+  }
+
+  messagesByPreset[pid].push(userMsg, assistantMsg)
+  streamingByPreset[pid] = true
+  needsLogin.value = false
+  inputText.value = ''
+  pendingImages.value = []
+  resizeTextarea()
+  scrollToBottom(true)
+
+  if (!window.pywebview?.api) {
+    assistantMsg.content = '（預覽模式）沒有連上 Flit 主程式，這是示範回覆。'
+    assistantMsg.streaming = false
+    streamingByPreset[pid] = false
+    return
+  }
+
+  try {
+    const res = await window.pywebview.api.send_message(
+      pid,
+      assistantMsgId,
+      effectiveText,
+      activeModelSlug.value,
+      attached
+    )
+    if (!res.ok) {
+      assistantMsg.streaming = false
+      assistantMsg.error = true
+      assistantMsg.content = res.error || '無法送出訊息'
+      streamingByPreset[pid] = false
+    }
+  } catch (err) {
+    assistantMsg.streaming = false
+    assistantMsg.error = true
+    assistantMsg.content = String(err)
+    streamingByPreset[pid] = false
+  }
+}
+
+async function handleStop() {
+  const pid = activePreset.value.id
+  if (!streamingByPreset[pid]) return
+  await callApi('stop_generation', pid)
+  flushDeltas()
+  const list = messagesByPreset[pid] || []
+  const last = list[list.length - 1]
+  if (last && last.streaming) {
+    last.streaming = false
+    if (!last.content) last.content = '（已中止生成）'
+  }
+  streamingByPreset[pid] = false
+}
+
+function getLatestAssistantReply(): { msg: ChatMessage; primaryText: string; lang: string } | null {
+  flushDeltas() // copy / speak / paste act on the whole reply, even while it types out
+  const list = currentMessages.value
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]
+    if (m.role === 'assistant' && !m.streaming && !m.error && m.content) {
+      const parsed = parseTranslation(m.content)
+      if (parsed.structured) {
+        if (parsed.main) {
+          return { msg: m, primaryText: parsed.main.text, lang: parsed.main.lang }
+        }
+        if (parsed.items.length > 0) {
+          return { msg: m, primaryText: parsed.items[0].text, lang: parsed.items[0].lang }
+        }
+      }
+      return { msg: m, primaryText: m.content, lang: '' }
+    }
+  }
+  return null
+}
+
+async function copyLatestReply() {
+  const latest = getLatestAssistantReply()
+  if (!latest) return
+  await handleCopy(latest.primaryText)
+  showToast('已複製最新回覆')
+  if (settings.value.hideAfterCopy) {
+    window.setTimeout(() => handleHide(), 120)
+  }
+}
+
+function speakLatestReply() {
+  const latest = getLatestAssistantReply()
+  if (!latest) return
+  toggleSpeak(`${latest.msg.id}:shortcut`, latest.primaryText, latest.lang, false)
+}
+
+// Streamed deltas queue per message and are shown at most ~30 times a second, so a long
+// reply re-parses its markdown once per frame instead of once per token. With full
+// motion a frame-paced pump shows a share of each backlog per step (revealStep): a reply
+// that arrives in large chunks types out instead of jumping, and a finished turn waits
+// until its text has caught up. Otherwise (reduced / off, window hidden) deltas are
+// simply coalesced.
+const pendingDeltas = new Map<ChatMessage, string>()
+const pendingFinish = new Map<ChatMessage, () => void>()
+let deltaTimer = 0
+let revealFrame = 0
+let lastRevealAt = 0
+// Set by the host's will-hide hook; cleared when the window is shown again.
+let windowHidden = false
+
+function smoothReveal(): boolean {
+  return effectiveMotion.value === 'full' && !windowHidden
+}
+
+/** Show every buffered delta now and end the turns that were waiting on them. */
+function flushDeltas() {
+  if (deltaTimer) {
+    clearTimeout(deltaTimer)
+    deltaTimer = 0
+  }
+  if (revealFrame) {
+    cancelAnimationFrame(revealFrame)
+    revealFrame = 0
+  }
+  if (pendingDeltas.size) {
+    for (const [msg, text] of pendingDeltas) msg.content += text
+    pendingDeltas.clear()
+    scrollToBottom()
+  }
+  if (pendingFinish.size) {
+    const finishers = [...pendingFinish.values()]
+    pendingFinish.clear()
+    for (const finish of finishers) finish()
+  }
+}
+
+function scheduleReveal() {
+  if (revealFrame || !pendingDeltas.size) return
+  revealFrame = requestAnimationFrame(revealTick)
+  // A hidden or occluded WebView may stop running frames: then land everything.
+  if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 300)
+}
+
+function revealTick(now: number) {
+  revealFrame = 0
+  if (deltaTimer) {
+    clearTimeout(deltaTimer)
+    deltaTimer = 0
+  }
+  if (!smoothReveal()) {
+    flushDeltas()
+    return
+  }
+  if (now - lastRevealAt >= REVEAL_INTERVAL_MS) {
+    lastRevealAt = now
+    for (const [msg, backlog] of pendingDeltas) {
+      const shown = takeChars(backlog, revealStep(backlog.length))
+      msg.content += shown
+      if (shown.length < backlog.length) {
+        pendingDeltas.set(msg, backlog.slice(shown.length))
+        continue
+      }
+      pendingDeltas.delete(msg)
+      const finish = pendingFinish.get(msg)
+      if (finish) {
+        pendingFinish.delete(msg)
+        finish()
+      }
+    }
+    scrollToBottom()
+  }
+  scheduleReveal()
+}
+
+function finishTurn(pid: string, target: ChatMessage, payload: StreamEventPayload) {
+  if (payload.text && !target.content) {
+    target.content = payload.text
+  }
+  target.streaming = false
+  target.durationSeconds = payload.durationSeconds
+  target.totalTokens = payload.totalTokens
+  streamingByPreset[pid] = false
+  warmStateByPreset[pid] = 'warm'
+  scrollToBottom()
+  saveTurnToHistory(pid, target)
+
+  if (quotaAgeMs() > 120000) {
+    handleRefreshQuota()
+  }
+
+  // Auto-speak word translations only (single words / phrases, never long paragraphs)
+  if (pid === 'translate' && settings.value.autoSpeakWord && pid === activePreset.value.id) {
+    const parsed = parseTranslation(target.content)
+    if (parsed.structured && !parsed.main && parsed.items.length > 0) {
+      const first = parsed.items[0]
+      toggleSpeak(`${target.id}:item-0:norm`, first.text, first.lang, false)
+    }
+  }
+}
+
+function handleStreamEvent(payload: StreamEventPayload) {
+  if (payload.type === 'quota' && payload.quota) {
+    setQuota(payload.quota)
+    return
+  }
+  if (payload.type === 'models' && payload.models?.length) {
+    models.value = payload.models
+    return
+  }
+  const pid = payload.presetId
+  if (payload.type === 'status') {
+    if (payload.statusText === 'warming') warmStateByPreset[pid] = 'warming'
+    else if (payload.statusText === 'warm') warmStateByPreset[pid] = 'warm'
+    else if (payload.statusText === 'idle') warmStateByPreset[pid] = 'idle'
+    return
+  }
+
+  const list = messagesByPreset[pid] || []
+  const target = payload.messageId
+    ? list.find((m) => m.id === payload.messageId)
+    : list[list.length - 1]
+
+  if (payload.type === 'delta' && target) {
+    pendingDeltas.set(target, (pendingDeltas.get(target) ?? '') + (payload.text || ''))
+    if (smoothReveal()) scheduleReveal()
+    else if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 32)
+    return
+  }
+  if (payload.type === 'done' && target) {
+    // The turn must see its full text: it ends once the typed-out text has caught up.
+    const finish = () => finishTurn(pid, target, payload)
+    if (pendingDeltas.has(target) && smoothReveal()) {
+      pendingFinish.set(target, finish)
+      scheduleReveal()
+    } else {
+      flushDeltas()
+      finish()
+    }
+    return
+  }
+  // An error replaces the text; land buffered deltas first all the same.
+  flushDeltas()
+  if (payload.type === 'error' && target) {
+    target.streaming = false
+    target.error = true
+    const errText = payload.error || '發生未知錯誤'
+    target.content = errText
+    // The login banner is about the agy CLI; API-key errors of other engines also
+    // mention "authentication" and must not trigger it.
+    const failedModel =
+      modelOverrideByPreset[pid] ||
+      settings.value.presets.find((p) => p.id === pid)?.model ||
+      settings.value.defaultModel
+    if (engineOfModel(failedModel) === 'agy' && /auth|login|credential/i.test(errText)) {
+      needsLogin.value = true
+    }
+    streamingByPreset[pid] = false
+    scrollToBottom(true)
+  }
+}
+
+async function handlePasteBack(text: string) {
+  const cleaned = (text || '').trim()
+  if (!cleaned) return
+  if (hasBridge()) {
+    const res = await callApi('paste_to_previous', cleaned)
+    if (res && !res.ok) {
+      showToast(res.error || '已複製到剪貼簿')
+    }
+  } else {
+    await handleCopy(cleaned)
+    showToast('已複製回覆')
+  }
+}
+
+async function pasteLatestReply() {
+  const latest = getLatestAssistantReply()
+  if (!latest) return
+  await handlePasteBack(latest.primaryText)
+}
+
+function runSelectionAction(action: SelectionAction) {
+  const selected = pendingSelection.value.trim()
+  if (!selected) return
+  pendingSelection.value = ''
+
+  const targetPreset = settings.value.presets.find((p) => p.id === action.presetId)
+  if (targetPreset) {
+    selectPreset(targetPreset.id)
+  }
+
+  const promptText = action.prompt.trim()
+    ? `${action.prompt.trim()}\n\n---\n${selected}`
+    : selected
+
+  nextTick(() => {
+    handleSend(promptText, {
+      displayContent: selected,
+      actionLabel: action.name,
+    })
+  })
+}
+
+function handleHostAction(payload: HostActionPayload) {
+  if (payload.hasPrevWindow !== undefined) {
+    hasPrevWindow.value = Boolean(payload.hasPrevWindow)
+  }
+  if (payload.type === 'openWindowSwitcher') {
+    windowSwitcher.openFromHotkey(Boolean(payload.refresh))
+    return
+  }
+  if (payload.type === 'runSelectionAction') {
+    const text = (payload.text || '').trim()
+    const actions = settings.value.selectionActions || []
+    const act = actions.find((a) => a.id === payload.actionId) || actions[0]
+    if (text && act) {
+      pendingSelection.value = text
+      runSelectionAction(act)
+    } else {
+      focusInput()
+    }
+    return
+  }
+  if (payload.type === 'continueSelectionResult') {
+    // From the floating result card: carry the original text + result into a chat
+    // preset so the user can ask a follow-up about it.
+    const text = (payload.text || '').trim()
+    const result = (payload.result || '').trim()
+    const chatPreset =
+      settings.value.presets.find((p) => p.id === 'casual') ||
+      settings.value.presets.find((p) => p.id !== 'translate')
+    if (chatPreset) selectPreset(chatPreset.id)
+    const label = (payload.actionName || '').trim() || '結果'
+    pendingSelection.value = [
+      text && `【原文】\n${text}`,
+      result && `【${label}】\n${result}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    showToast('已帶入原文與結果，輸入追問後送出')
+    focusInput()
+    return
+  }
+  if (payload.type === 'selectionAction') {
+    const text = (payload.text || '').trim()
+    if (text) {
+      pendingSelection.value = text
+      focusInput()
+    } else {
+      showToast('未偵測到反白文字，可直接輸入提問')
+      focusInput()
+    }
+    return
+  }
+  if (payload.type === 'translateSelection') {
+    const translatePreset = settings.value.presets.find((p) => p.id === 'translate')
+    if (translatePreset) {
+      selectPreset(translatePreset.id)
+    }
+    const text = (payload.text || '').trim()
+    if (text) {
+      nextTick(() => {
+        handleSend(text)
+      })
+    } else {
+      focusInput()
+    }
+  }
+}
+
+async function handleSaveSettings(nextSettings: AppSettings) {
+  nextSettings.uiZoom = clampZoom(nextSettings.uiZoom)
+  nextSettings.scaleWindowWithZoom = Boolean(nextSettings.scaleWindowWithZoom)
+  if (hasBridge()) {
+    // Save first: on failure the modal stays open with the draft intact.
+    const res = await callApi('save_settings', nextSettings)
+    if (!res?.ok) {
+      showToast('設定儲存失敗，請再試一次')
+      return
+    }
+    hotkeyError.value = res.hotkeyError
+    translateHotkeyError.value = res.translateHotkeyError
+    switchHotkeyError.value = res.switchHotkeyError
+    nextSettings.launchAtLogin = res.launchAtLogin
+    // Typed keys are now stored (encrypted) by the host; the UI keeps only the flags.
+    nextSettings.geminiApiKeySet = res.geminiApiKeySet
+    nextSettings.anthropicApiKeySet = res.anthropicApiKeySet
+    showToast(
+      res.hotkeyError || res.translateHotkeyError || res.switchHotkeyError
+        ? '設定已儲存，部分熱鍵被佔用'
+        : '設定已儲存'
+    )
+  }
+  nextSettings.geminiApiKey = ''
+  nextSettings.anthropicApiKey = ''
+  delete nextSettings.geminiApiKeyClear
+  delete nextSettings.anthropicApiKeyClear
+  settings.value = nextSettings
+  showSettings.value = false
+  themePreview.value = null
+  motionPreview.value = null
+  ambiencePreview.value = null
+  glassPreview.value = null
+  zoomPreviewDirty.value = false
+  applyTheme()
+  applyZoom()
+  focusInput()
+}
+
+async function handleTogglePin() {
+  settings.value.alwaysOnTop = !settings.value.alwaysOnTop
+  if (hasBridge() && (await callApi('toggle_always_on_top', settings.value.alwaysOnTop)) === null) {
+    settings.value.alwaysOnTop = !settings.value.alwaysOnTop
+    return
+  }
+  showToast(settings.value.alwaysOnTop ? '已釘選置頂' : '已取消置頂（點視窗外自動收起）')
+}
+
+const windowMode = ref<WindowMode>('normal')
+
+async function toggleWindowMode(mode: Exclude<WindowMode, 'normal'>) {
+  if (!hasBridge()) return
+  const res = await callApi('toggle_window_mode', mode)
+  windowMode.value = res?.mode ?? 'normal'
+  if (windowMode.value === 'fullscreen') showToast('全螢幕 · F11 或 Esc 離開')
+  focusInput()
+}
+
+async function exitWindowMode() {
+  const res = await callApi('set_window_mode', 'normal')
+  windowMode.value = res?.mode ?? 'normal'
+}
+
+const RESIZE_EDGES = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const
+
+function startWindowResize(edge: (typeof RESIZE_EDGES)[number]) {
+  showSkinMenu.value = false
+  void callApi('start_resize', edge)
+}
+
+function handleTopbarDblclick(e: MouseEvent) {
+  // Double-click on empty title-bar space, like a native window caption.
+  if ((e.target as HTMLElement).closest('button, input, select, a, [role="button"]')) return
+  void toggleWindowMode('maximized')
+}
+
+/** Latest reply of the active preset, which can be regenerated once finished. */
+const regenerableId = computed(() => {
+  const list = currentMessages.value
+  const last = list[list.length - 1]
+  const prev = list[list.length - 2]
+  if (!last || last.role !== 'assistant' || last.streaming || last.toolResult) return ''
+  return prev?.role === 'user' && prev.request ? last.id : ''
+})
+
+async function handleRegenerate(assistantId: string) {
+  const pid = activePreset.value.id
+  const list = messagesByPreset[pid] || []
+  const idx = list.findIndex((m) => m.id === assistantId)
+  const user = idx > 0 ? list[idx - 1] : undefined
+  if (!user?.request || streamingByPreset[pid]) return
+  stopSpeaking()
+  // Replace the last exchange with a fresh one carrying the same request.
+  list.splice(idx - 1, 2)
+  await handleSend(user.request.prompt, {
+    displayContent: user.content,
+    actionLabel: user.actionLabel,
+    images: user.request.images,
+  })
+}
+
+function handleEditMessage(userId: string) {
+  const msg = currentMessages.value.find((m) => m.id === userId)
+  if (!msg) return
+  inputText.value = msg.content
+  if (msg.images?.length) pendingImages.value = [...msg.images]
+  resizeTextarea()
+  focusInput()
+  showToast('已放回輸入框，修改後按 Enter 送出')
+}
+
+async function handleHide() {
+  stopSpeaking()
+  modelSelectRef.value?.close()
+  showSkinMenu.value = false
+  await callApi('hide_window')
+}
+
+async function handleCopy(text: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      await callApi('copy_text', text)
+    }
+  } catch {
+    await callApi('copy_text', text)
+  }
+}
+
+async function handleOpenLogin() {
+  await callApi('open_login_terminal')
+}
+
+function handleComposerKeydown(e: KeyboardEvent) {
+  if (windowSwitcher.handleKeydown(e)) return
+  if (slashPaletteItems.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      slashActiveIdx.value = (slashActiveIdx.value + 1) % slashPaletteItems.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      slashActiveIdx.value =
+        (slashActiveIdx.value - 1 + slashPaletteItems.value.length) %
+        slashPaletteItems.value.length
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      const item = slashPaletteItems.value[slashActiveIdx.value] || slashPaletteItems.value[0]
+      if (item) {
+        inputText.value = item.cmd === 'clear' ? '/clear' : `/${item.cmd} `
+        resizeTextarea()
+      }
+      return
+    }
+  }
+
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    handleSend()
+    return
+  }
+
+  // Up/Down prompt history recall when empty or single-line
+  const pid = activePreset.value.id
+  const hist = historyByPreset[pid] || []
+  if (e.key === 'ArrowUp' && !e.shiftKey && hist.length > 0 && !isMultiline.value) {
+    const el = textareaRef.value
+    if (!inputText.value || (el && el.selectionStart === 0)) {
+      e.preventDefault()
+      const cur = historyCursorByPreset[pid] ?? hist.length
+      const nextIdx = Math.max(0, cur - 1)
+      historyCursorByPreset[pid] = nextIdx
+      inputText.value = hist[nextIdx]
+      resizeTextarea()
+    }
+  } else if (e.key === 'ArrowDown' && !e.shiftKey && hist.length > 0 && !isMultiline.value) {
+    const cur = historyCursorByPreset[pid] ?? hist.length
+    if (cur < hist.length) {
+      e.preventDefault()
+      const nextIdx = cur + 1
+      historyCursorByPreset[pid] = nextIdx
+      inputText.value = nextIdx < hist.length ? hist[nextIdx] : ''
+      resizeTextarea()
+    }
+  }
+}
+
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'F11') {
+    e.preventDefault()
+    void toggleWindowMode('fullscreen')
+    return
+  }
+
+  // F1 / Ctrl + / -> keyboard shortcut help
+  if ((e.key === 'F1' || (e.ctrlKey && !e.altKey && e.key === '/')) && !showSettings.value) {
+    e.preventDefault()
+    showShortcuts.value = !showShortcuts.value
+    if (showShortcuts.value) {
+      showSkinMenu.value = false
+      showHistory.value = false
+      modelSelectRef.value?.close()
+    }
+    return
+  }
+
+  if (e.key === 'Escape') {
+    if (previewImageSrc.value) {
+      closeImagePreview()
+    } else if (showShortcuts.value) {
+      showShortcuts.value = false
+      focusInput()
+    } else if (showSkinMenu.value) {
+      showSkinMenu.value = false
+      focusInput()
+    } else if (showHistory.value) {
+      if (!historyPanelRef.value?.handleEscape()) {
+        showHistory.value = false
+        focusInput()
+      }
+    } else if (showSettings.value) {
+      handleCloseSettings()
+    } else if (windowSwitcher.active.value) {
+      // Above the selection bar on screen, so it goes first.
+      windowSwitcher.exit()
+      focusInput()
+    } else if (pendingSelection.value) {
+      pendingSelection.value = ''
+      focusInput()
+    } else if (windowMode.value === 'fullscreen') {
+      void exitWindowMode()
+    } else {
+      handleHide()
+    }
+    return
+  }
+
+  // Number keys 1-9 execute Selection Action immediately when composer is empty
+  if (
+    pendingSelection.value &&
+    !showSettings.value &&
+    !inputText.value &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !e.isComposing &&
+    /^[1-9]$/.test(e.key)
+  ) {
+    const idx = parseInt(e.key, 10) - 1
+    const actions = settings.value.selectionActions || []
+    if (idx >= 0 && idx < actions.length) {
+      e.preventDefault()
+      runSelectionAction(actions[idx])
+      return
+    }
+  }
+
+  // Ctrl + Shift + C -> Copy latest reply/translation
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+    e.preventDefault()
+    flashHint('copy')
+    copyLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + V -> Paste latest reply back to previous window
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault()
+    pasteLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + R -> Speak latest reply/translation
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
+    e.preventDefault()
+    flashHint('speak')
+    speakLatestReply()
+    return
+  }
+
+  // Ctrl + Shift + E -> Cycle thinking effort without opening the model menu
+  if (
+    e.ctrlKey &&
+    e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    e.key.toLowerCase() === 'e' &&
+    !showSettings.value &&
+    !previewImageSrc.value
+  ) {
+    e.preventDefault()
+    cycleModelEffort()
+    return
+  }
+
+  // Ctrl + M -> Toggle model picker
+  if (
+    e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    e.key.toLowerCase() === 'm' &&
+    !showSettings.value &&
+    !previewImageSrc.value
+  ) {
+    e.preventDefault()
+    showSkinMenu.value = false
+    modelSelectRef.value?.toggle()
+    return
+  }
+
+  // Ctrl + (+) / (=) / (-) / (0) -> UI Zoom controls
+  if (e.ctrlKey && !e.altKey) {
+    if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(10)
+      return
+    }
+    if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+      e.preventDefault()
+      if (!showSettings.value) adjustZoom(-10)
+      return
+    }
+    if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      e.preventDefault()
+      if (!showSettings.value) resetZoom()
+      return
+    }
+  }
+
+  if (e.ctrlKey && !e.altKey && !e.shiftKey) {
+    const num = parseInt(e.key, 10)
+    if (num >= 1 && num <= settings.value.presets.length) {
+      e.preventDefault()
+      selectPreset(settings.value.presets[num - 1].id)
+      return
+    }
+    if (e.key.toLowerCase() === 'l') {
+      e.preventDefault()
+      flashHint('clear')
+      handleClear()
+    }
+  }
+}
+
+function handleGlobalWheel(e: WheelEvent) {
+  if (!e.ctrlKey) return
+  e.preventDefault()
+  if (showSettings.value) return
+  if (e.deltaY < 0) {
+    adjustZoom(5)
+  } else if (e.deltaY > 0) {
+    adjustZoom(-5)
+  }
+}
+
+function handleWindowClick() {
+  if (showSkinMenu.value) showSkinMenu.value = false
+  if (showHistory.value) showHistory.value = false
+}
+
+async function initBridge() {
+  if (!window.pywebview?.api) return
+  try {
+    const state = await window.pywebview.api.get_initial_state()
+    if (state.settings) {
+      state.settings.uiZoom = clampZoom(state.settings.uiZoom ?? 100)
+      state.settings.scaleWindowWithZoom = state.settings.scaleWindowWithZoom ?? true
+      state.settings.selectionActionMode = state.settings.selectionActionMode || 'tooltip'
+      state.settings.motionLevel = state.settings.motionLevel || 'full'
+      state.settings.ambientEffects = state.settings.ambientEffects === true
+      state.settings.glassBackdrop = state.settings.glassBackdrop === true
+      if (!Array.isArray(state.settings.webShortcuts)) {
+        state.settings.webShortcuts = JSON.parse(JSON.stringify(DEFAULT_WEB_SHORTCUTS))
+      }
+      if (!Array.isArray(state.settings.selectionActions) || state.settings.selectionActions.length === 0) {
+        state.settings.selectionActions = JSON.parse(JSON.stringify(DEFAULT_SELECTION_ACTIONS))
+      }
+      if (!Array.isArray(state.settings.disabledLocalTools)) {
+        state.settings.disabledLocalTools = []
+      }
+      if (!Array.isArray(state.settings.customPlugins)) {
+        state.settings.customPlugins = []
+      }
+      settings.value = state.settings
+    }
+    if (Array.isArray(state.externalPlugins)) {
+      externalPlugins.value = state.externalPlugins
+    }
+    if (state.pluginsDir) {
+      pluginsDir.value = state.pluginsDir
+    }
+    if (state.models && state.models.length > 0) {
+      models.value = state.models
+    }
+    if (state.quota && state.quota.length > 0) {
+      setQuota(state.quota)
+    }
+    if (state.engineIcons && typeof state.engineIcons === 'object') {
+      engineIcons.value = state.engineIcons
+    }
+    hotkeyError.value = state.hotkeyError
+    translateHotkeyError.value = state.translateHotkeyError
+    switchHotkeyError.value = state.switchHotkeyError ?? null
+    glassSupported.value = state.glassSupported === true
+    appVersion.value = typeof state.appVersion === 'string' ? state.appVersion : ''
+    applyTheme()
+    applyZoom()
+    resizeTextarea()
+    focusInput()
+  } catch (err) {
+    // Keep running on the built-in defaults, but say so instead of failing silently.
+    console.error('initBridge failed', err)
+    showToast('無法載入已儲存的設定，暫時使用預設值')
+  }
+}
+
+onMounted(() => {
+  onBridgeError(showToast)
+  window.__flitEvent = handleStreamEvent
+  window.__flitAction = handleHostAction
+  window.__flitFocus = () => {
+    revealShell()
+    focusInput()
+  }
+  window.__flitWillHide = handleWillHide
+  window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('wheel', handleGlobalWheel, { passive: false })
+  window.addEventListener('click', handleWindowClick)
+  window.addEventListener('pywebviewready', initBridge)
+  // Never left parked: any sign that the window is in use undoes the will-hide state.
+  window.addEventListener('focus', revealShell)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('blur', handleWindowBlur)
+  window.addEventListener('pointerdown', handlePointerDownCapture, true)
+  window.addEventListener('keydown', handleKeyDownCapture, true)
+  reducedMotionQuery?.addEventListener('change', handleReducedMotionChange)
+  if (window.pywebview?.api) {
+    initBridge()
+  }
+  applyZoom()
+  resizeTextarea()
+  focusInput()
+  nextTick(() => {
+    observePresetTabs()
+    updateTabIndicator()
+  })
+})
+
+onUnmounted(() => {
+  clearTimeout(deltaTimer)
+  cancelAnimationFrame(revealFrame)
+  clearTimeout(enterTimer)
+  clearTimeout(justDoneTimer)
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('wheel', handleGlobalWheel)
+  window.removeEventListener('click', handleWindowClick)
+  window.removeEventListener('pywebviewready', initBridge)
+  window.removeEventListener('focus', revealShell)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('blur', handleWindowBlur)
+  window.removeEventListener('pointerdown', handlePointerDownCapture, true)
+  window.removeEventListener('keydown', handleKeyDownCapture, true)
+  tabObserver?.disconnect()
+  clearTimeout(flashTimer)
+  reducedMotionQuery?.removeEventListener('change', handleReducedMotionChange)
+})
+</script>
+
+<template>
+  <div
+    class="shell"
+    :class="{ dragging: isDraggingFile }"
+    @dragover.prevent="handleDragOver"
+    @dragleave.self="isDraggingFile = false"
+    @drop.prevent="handleDrop"
+  >
+    <!-- Skin Ambient Glow -->
+    <div class="ambient-glow" />
+    <!-- Optional per-theme background effects (Settings → 外觀與縮放). Held still under
+         the Settings modal: its blurred backdrop would be redrawn on every frame, and
+         the Settings card plays the effect instead. -->
+    <ThemeAmbience
+      v-if="ambienceOn"
+      :skin="ambienceSkin"
+      :active="windowFocused && !showSettings"
+    />
+
+    <!-- Frameless 8-Direction Window Resize Handles -->
+    <template v-if="windowMode === 'normal'">
+      <div
+        v-for="edge in RESIZE_EDGES"
+        :key="edge"
+        class="win-resize-handle"
+        :class="`edge-${edge}`"
+        @mousedown.left.prevent.stop="startWindowResize(edge)"
+      />
+    </template>
+
+    <!-- Top Header (Draggable) -->
+    <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
+      <div ref="presetStripRef" class="preset-strip">
+        <span
+          v-show="tabIndicator.ready"
+          class="tab-indicator"
+          :style="{
+            width: `${tabIndicator.w}px`,
+            height: `${tabIndicator.h}px`,
+            transform: `translate(${tabIndicator.x}px, ${tabIndicator.y}px)`,
+          }"
+        />
+        <button
+          v-for="(preset, index) in settings.presets"
+          :key="preset.id"
+          type="button"
+          class="preset-tab"
+          :class="{ active: preset.id === activePreset.id }"
+          :title="`${preset.name} (Ctrl+${index + 1})`"
+          @click="selectPreset(preset.id)"
+        >
+          <span
+            class="tab-icon"
+            :style="{
+              color: preset.id === activePreset.id ? 'var(--skin-accent)' : 'var(--text-muted)',
+              background: preset.id === activePreset.id ? 'var(--skin-accent-soft)' : 'transparent',
+            }"
+          >
+            <PresetIcon :name="preset.icon" :size="12" :stroke-width="2" />
+          </span>
+          <span class="tab-label">{{ preset.name }}</span>
+          <span v-if="streamingByPreset[preset.id]" class="tab-busy" />
+        </button>
+
+        <button type="button" class="icon-btn add-btn" title="新增或管理主題" @click="showSettings = true">
+          <Plus :size="13" />
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <!-- Unified Model Selector + Live Quota -->
+        <ModelSelect
+          ref="modelSelectRef"
+          variant="topbar"
+          :model-value="activeModelSlug"
+          :models="models"
+          :quota-groups="quotaGroups"
+          :engine-icons="engineIcons"
+          refreshable
+          :refreshing="refreshingQuota"
+          @update:model-value="selectModel"
+          @refresh="handleRefreshQuota"
+          @open-change="(isOpen) => { if (isOpen) { showSkinMenu = false } else { focusInput() } }"
+        />
+
+        <div class="divider-v" />
+
+        <!-- Compact UI Zoom Control -->
+        <div class="zoom-control" @click.stop>
+          <button
+            type="button"
+            class="zoom-btn"
+            :disabled="settings.uiZoom <= MIN_ZOOM"
+            title="縮小介面 (Ctrl + -)"
+            @click="adjustZoom(-10)"
+          >
+            <Minus :size="11" />
+          </button>
+          <button
+            type="button"
+            class="zoom-readout"
+            :class="{ modified: settings.uiZoom !== 100 }"
+            title="重設縮放為 100% (Ctrl + 0)"
+            @click="resetZoom"
+          >
+            {{ settings.uiZoom }}%
+          </button>
+          <button
+            type="button"
+            class="zoom-btn"
+            :disabled="settings.uiZoom >= MAX_ZOOM"
+            title="放大介面 (Ctrl + +)"
+            @click="adjustZoom(10)"
+          >
+            <Plus :size="11" />
+          </button>
+        </div>
+
+        <div class="divider-v" />
+
+        <!-- One-Click Theme Skin Switcher (Grouped Dark / Light) -->
+        <div class="popover-anchor" @click.stop>
+          <button
+            type="button"
+            class="icon-btn"
+            :class="{ pinned: showSkinMenu }"
+            :title="`切換風格主題（目前：${activeSkin.name}）`"
+            @click="showSkinMenu = !showSkinMenu; showHistory = false; modelSelectRef?.close()"
+          >
+            <Palette :size="14" />
+          </button>
+
+          <transition name="qc-pop">
+            <div v-if="showSkinMenu" class="glass-menu skin-menu">
+              <div class="menu-group-label">
+                <Moon :size="11" /><span>暗色系</span><span class="skin-menu-count">{{ darkSkins.length }}</span>
+              </div>
+              <div class="skin-menu-grid">
+                <ThemeSkinCard
+                  v-for="skin in darkSkins"
+                  :key="skin.id"
+                  :skin="skin"
+                  :selected="settings.theme === skin.id"
+                  compact
+                  @pick="selectSkin(skin.id)"
+                />
+              </div>
+
+              <div class="menu-group-label">
+                <Sun :size="11" /><span>亮色系</span><span class="skin-menu-count">{{ lightSkins.length }}</span>
+              </div>
+              <div class="skin-menu-grid">
+                <ThemeSkinCard
+                  v-for="skin in lightSkins"
+                  :key="skin.id"
+                  :skin="skin"
+                  :selected="settings.theme === skin.id"
+                  compact
+                  @pick="selectSkin(skin.id)"
+                />
+              </div>
+            </div>
+          </transition>
+        </div>
+
+        <div class="popover-anchor" @click.stop>
+          <button
+            type="button"
+            class="icon-btn"
+            :class="{ pinned: showHistory }"
+            title="對話紀錄（搜尋過去的問答）"
+            @click="toggleHistory"
+          >
+            <History :size="14" />
+          </button>
+          <transition name="qc-pop">
+            <HistoryPanel
+              v-if="showHistory"
+              ref="historyPanelRef"
+              @use-text="useHistoryText"
+              @copy="(t: string) => { void handleCopy(t); showToast('已複製回覆') }"
+              @open-url="openMarkdownLink"
+            />
+          </transition>
+        </div>
+
+        <button type="button" class="icon-btn" title="清空對話 (/clear)" @click="handleClear">
+          <Eraser :size="14" />
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          :class="{ pinned: settings.alwaysOnTop }"
+          :title="settings.alwaysOnTop ? '已釘選置頂（點此取消並啟用失焦收起）' : '點此釘選視窗在最上層'"
+          @click="handleTogglePin"
+        >
+          <Pin v-if="settings.alwaysOnTop" :size="14" />
+          <PinOff v-else :size="14" />
+        </button>
+
+        <button type="button" class="icon-btn" title="設定" @click="showSettings = true">
+          <Settings :size="14" />
+        </button>
+
+        <button type="button" class="icon-btn" title="隱藏 (Esc)" @click="handleHide">
+          <Minus :size="14" />
+        </button>
+
+        <!-- Windows-style caption glyphs: single square = maximize, two squares = restore -->
+        <button
+          type="button"
+          class="icon-btn"
+          :title="windowMode === 'normal' ? '放大（雙擊標題列；F11 全螢幕）' : '還原'"
+          @click="windowMode === 'normal' ? toggleWindowMode('maximized') : exitWindowMode()"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect v-if="windowMode === 'normal'" x="4.5" y="4.5" width="15" height="15" rx="1.5" />
+            <template v-else>
+              <rect x="3.5" y="8.5" width="12" height="12" rx="1.5" />
+              <path d="M8.5 8.5V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 20.5 5v9a1.5 1.5 0 0 1-1.5 1.5h-3.5" />
+            </template>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Banners -->
+    <div v-if="hotkeyError || translateHotkeyError || switchHotkeyError" class="banner">
+      <span>{{ hotkeyError || translateHotkeyError || switchHotkeyError }}</span>
+      <button type="button" @click="showSettings = true">更改熱鍵</button>
+    </div>
+
+    <div v-if="needsLogin" class="banner">
+      <span>偵測到 agy CLI 尚未登入 Google 帳號</span>
+      <button type="button" @click="handleOpenLogin">
+        <Terminal :size="12" />
+        開啟終端機登入
+      </button>
+    </div>
+
+    <!-- Selection Multi-Action Bar -->
+    <SelectionActionBar
+      v-if="pendingSelection"
+      :text="pendingSelection"
+      :actions="settings.selectionActions"
+      @run="runSelectionAction"
+      @dismiss="pendingSelection = ''; focusInput()"
+    />
+
+    <!-- Chat Area -->
+    <main ref="chatScrollRef" class="chat-canvas" @scroll.passive="handleChatScroll">
+      <div v-if="currentMessages.length === 0" class="empty-state">
+        <div class="hero-row">
+          <div class="hero-squircle">
+            <PresetIcon :name="activePreset.icon" :size="19" :stroke-width="1.9" />
+          </div>
+          <div class="hero-copy">
+            <h1>{{ activePreset.name }}</h1>
+            <p>{{ activePreset.description || '隨叫隨到，用完即走' }}</p>
+          </div>
+        </div>
+
+        <div v-if="activePreset.starters && activePreset.starters.length" class="command-section">
+          <div class="section-label">快速開始</div>
+          <div class="command-list">
+            <button
+              v-for="s in activePreset.starters"
+              :key="s"
+              type="button"
+              class="command-row"
+              @click="handleSend(s)"
+            >
+              <span class="cmd-left">
+                <span class="cmd-icon">
+                  <PresetIcon :name="activePreset.icon" :size="12" />
+                </span>
+                <span class="cmd-text">{{ s }}</span>
+              </span>
+              <span class="cmd-return">
+                <CornerDownLeft :size="11" />
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-else class="messages-list">
+        <MessageBubble
+          v-for="msg in currentMessages"
+          :key="msg.id"
+          :message="msg"
+          :preset-id="activePreset.id"
+          :preset-name="activePreset.name"
+          :preset-icon="activePreset.icon"
+          :preset-accent="activeSkin.previewAccent"
+          :can-paste-back="hasPrevWindow"
+          :can-regenerate="msg.id === regenerableId"
+          :can-edit="msg.role === 'user' && !streamingByPreset[activePreset.id]"
+          @copy="handleCopy"
+          @paste-back="handlePasteBack"
+          @preview-image="openImagePreview"
+          @regenerate="handleRegenerate"
+          @edit="handleEditMessage"
+          @open-url="openMarkdownLink"
+          @stop="handleStop"
+        />
+      </div>
+
+      <div v-if="awayFromBottom && currentMessages.length" class="jump-latest-wrap">
+        <button type="button" class="jump-latest" @click="jumpToLatest">
+          <ArrowDown :size="12" />
+          <span>{{ streamingByPreset[activePreset.id] ? '回到最新 · 回覆中' : '回到最新' }}</span>
+        </button>
+      </div>
+    </main>
+
+    <!-- Toast -->
+    <transition name="fade">
+      <div v-if="toastText" class="toast">{{ toastText }}</div>
+    </transition>
+
+    <!-- Image Lightbox -->
+    <transition name="fade">
+      <div v-if="previewImageSrc" class="image-lightbox" title="點擊或按 Esc 關閉" @click="closeImagePreview">
+        <img :src="previewImageSrc" alt="圖片預覽" @click.stop />
+        <button type="button" class="lightbox-close" title="關閉 (Esc)" @click.stop="closeImagePreview">
+          <X :size="16" />
+        </button>
+      </div>
+    </transition>
+
+    <!-- Composer -->
+    <section class="composer-area">
+      <!-- Window switcher: what follows "/w " in the composer filters the open windows -->
+      <WindowSwitcherList
+        v-if="switcherActive"
+        :entries="switcherEntries"
+        :active-idx="switcherIdx"
+        :loading="switcherLoading"
+        :query="windowSwitcherQuery ?? ''"
+        :can-paste="hasReplyToPaste"
+        :bound="chatScrollRef"
+        @hover="windowSwitcher.hover"
+        @pick="windowSwitcher.pick"
+      />
+
+      <!-- Unified Slash Command Palette (/web shortcuts, /local tools, /clear, /w) -->
+      <div
+        v-else-if="slashPaletteItems.length > 0"
+        ref="slashPaletteRef"
+        class="slash-palette qc-pop-in-up"
+      >
+        <span
+          v-show="slashHighlight.ready"
+          class="slash-highlight"
+          :style="{
+            width: `${slashHighlight.w}px`,
+            height: `${slashHighlight.h}px`,
+            transform: `translate(${slashHighlight.x}px, ${slashHighlight.y}px)`,
+          }"
+        />
+        <button
+          v-for="(item, idx) in slashPaletteItems"
+          :key="item.id"
+          type="button"
+          class="slash-row"
+          :class="{ active: idx === slashActiveIdx }"
+          @mousemove="handleSlashMouseMove(idx, $event)"
+          @mousedown.prevent="executeSlashPaletteItem(item)"
+        >
+          <div class="slash-left">
+            <span class="slash-icon" :class="item.kind">
+              <Globe v-if="item.kind === 'web'" :size="13" />
+              <Puzzle v-else-if="item.kind === 'plugin'" :size="13" />
+              <Wrench v-else-if="item.kind === 'tool'" :size="13" />
+              <AppWindow v-else-if="item.id === 'builtin-w'" :size="13" />
+              <Eraser v-else :size="13" />
+            </span>
+            <code class="slash-cmd">/{{ item.cmd }}</code>
+            <span v-if="item.title" class="slash-title">{{ item.title }}</span>
+            <span class="slash-desc">{{ item.subtitle }}</span>
+          </div>
+          <span class="kbd">{{ idx === slashActiveIdx ? '↵' : 'Tab' }}</span>
+        </button>
+      </div>
+
+      <!-- Instant Auto-Detected Local Tool / Web Pattern Strip -->
+      <div v-else-if="instantSuggestions.length > 0" class="instant-strip">
+        <div v-for="s in instantSuggestions" :key="s.id" class="instant-card">
+          <div class="instant-left">
+            <span class="instant-badge" :class="s.kind">{{ s.badge }}</span>
+            <span v-if="s.swatch" class="instant-swatch" :style="{ background: s.swatch }" />
+            <div class="instant-text">
+              <span class="instant-title">{{ s.title }}</span>
+              <span class="instant-sub">{{ s.preview }}</span>
+            </div>
+          </div>
+          <div class="instant-actions">
+            <button
+              v-if="s.url"
+              type="button"
+              class="act-btn primary"
+              @click="handleInstantOpen(s)"
+            >
+              <ExternalLink :size="12" />
+              <span>開啟</span>
+            </button>
+            <button
+              v-if="s.copyValue"
+              type="button"
+              class="act-btn primary"
+              @click="handleInstantCopy(s)"
+            >
+              <Copy :size="12" />
+              <span>複製</span>
+            </button>
+            <button
+              v-if="s.toolResult"
+              type="button"
+              class="act-btn"
+              @click="handleInstantExpand(s)"
+            >
+              <span>展開</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pending Image Thumbnails -->
+      <div v-if="pendingImages.length" class="attach-strip">
+        <div
+          v-for="img in pendingImages"
+          :key="img.id"
+          class="attach-item"
+          :class="{ file: (img.kind ?? 'image') !== 'image' }"
+          :title="img.name"
+        >
+          <img
+            v-if="(img.kind ?? 'image') === 'image'"
+            :src="img.dataUrl"
+            :alt="img.name"
+            title="點擊放大"
+            @click="openImagePreview(img.dataUrl)"
+          />
+          <template v-else>
+            <span class="attach-file-icon">
+              <FileAudio v-if="img.kind === 'audio'" :size="16" />
+              <FileVideo v-else-if="img.kind === 'video'" :size="16" />
+              <FileCode2 v-else-if="img.kind === 'text'" :size="16" />
+              <FileText v-else :size="16" />
+            </span>
+            <span class="attach-file-text">
+              <span class="attach-file-name">{{ img.name }}</span>
+              <span class="attach-file-meta">
+                {{ ATTACHMENT_KIND_LABEL[img.kind!] }} · {{ formatBytes(img.size) }}
+              </span>
+            </span>
+          </template>
+          <button type="button" class="attach-remove" title="移除附件" @click="removePendingImage(img.id)">
+            <X :size="10" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="composer-box"
+        :class="{ multiline: isMultiline, generating: isStreaming, 'just-done': justDone }"
+      >
+        <input
+          ref="fileInputRef"
+          type="file"
+          :accept="ATTACHMENT_ACCEPT"
+          multiple
+          hidden
+          @change="handleFileInputChange"
+        />
+        <button
+          type="button"
+          class="attach-btn"
+          title="附加檔案：圖片、PDF、音訊、影片、文字 / 程式碼（也可拖放或 Ctrl+V 貼上）"
+          @click="openFilePicker"
+        >
+          <Paperclip :size="15" />
+        </button>
+
+        <textarea
+          ref="textareaRef"
+          v-model="inputText"
+          rows="1"
+          :placeholder="
+            pendingSelection
+              ? '按數字鍵執行上方動作，或直接輸入自訂指令 + Enter…'
+              : `在「${activePreset.name}」提問，輸入 / 開啟快捷網址與擴充工具，或貼上截圖 / JWT / JSON…`
+          "
+          @input="resizeTextarea"
+          @keydown="handleComposerKeydown"
+          @paste="handlePaste"
+        />
+
+        <button
+          v-if="isStreaming"
+          type="button"
+          class="submit-btn stop"
+          title="停止生成"
+          @click="handleStop"
+        >
+          <span class="stop-ring" />
+          <span class="stop-glyph" />
+        </button>
+        <button
+          v-else
+          type="button"
+          class="submit-btn"
+          :disabled="!canSend"
+          title="送出 (Enter)"
+          @click="handleSend()"
+        >
+          <ArrowUp :size="15" :stroke-width="2.3" />
+        </button>
+      </div>
+    </section>
+
+    <!-- Bottom Action Bar -->
+    <footer class="action-bar">
+      <div class="bar-left">
+        <span
+          class="status-dot"
+          :class="{ busy: isStreaming || warmStateByPreset[activePreset.id] === 'warming' }"
+        />
+        <span class="bar-label">{{ statusLabel }}</span>
+        <span class="hotkey-readout">
+          <span v-for="part in hotkeyParts" :key="part" class="kbd">{{ part }}</span>
+        </span>
+      </div>
+
+      <div class="bar-right">
+        <span
+          class="action-hint hint-copy"
+          :class="{ flash: flashingHint === 'copy' }"
+          title="複製最新回覆 (Ctrl + Shift + C)"
+        >
+          <span>複製</span>
+          <span class="kbd">Ctrl</span>
+          <span class="kbd">Shift</span>
+          <span class="kbd">C</span>
+        </span>
+        <span class="bar-sep sep-copy" />
+        <span
+          class="action-hint hint-speak"
+          :class="{ flash: flashingHint === 'speak' }"
+          title="朗讀最新回覆 (Ctrl + Shift + R)"
+        >
+          <span>朗讀</span>
+          <span class="kbd">Ctrl</span>
+          <span class="kbd">Shift</span>
+          <span class="kbd">R</span>
+        </span>
+        <span class="bar-sep sep-speak" />
+        <span
+          class="action-hint hint-clear"
+          :class="{ flash: flashingHint === 'clear' }"
+          title="清空目前對話 (Ctrl + L)"
+        >
+          <span>清空</span>
+          <span class="kbd">Ctrl</span>
+          <span class="kbd">L</span>
+        </span>
+        <span class="bar-sep sep-clear" />
+        <span class="action-hint hint-hide">
+          <span>隱藏</span>
+          <span class="kbd">Esc</span>
+        </span>
+        <span class="bar-sep" />
+        <button
+          type="button"
+          class="action-hint shortcuts-btn"
+          title="所有快捷鍵 (F1 或 Ctrl + /)"
+          @click="showShortcuts = true"
+        >
+          <span class="shortcuts-btn-label">快捷鍵</span>
+          <span class="kbd">F1</span>
+        </button>
+      </div>
+    </footer>
+
+    <transition name="fade">
+      <ShortcutsHelp
+        v-if="showShortcuts"
+        :hotkey="settings.hotkey"
+        :translate-hotkey="settings.translateHotkey"
+        :switch-hotkey="settings.switchHotkey ?? 'Alt+W'"
+        :preset-count="settings.presets.length"
+        @close="showShortcuts = false; focusInput()"
+      />
+    </transition>
+
+    <SettingsModal
+      v-if="showSettings"
+      :settings="settings"
+      :models="models"
+      :quota-groups="quotaGroups"
+      :engine-icons="engineIcons"
+      :refreshing-quota="refreshingQuota"
+      :external-plugins="externalPlugins"
+      :plugins-dir="pluginsDir"
+      :hotkey-error="hotkeyError"
+      :translate-hotkey-error="translateHotkeyError"
+      :switch-hotkey-error="switchHotkeyError"
+      :glass-supported="glassSupported"
+      :app-version="appVersion"
+      @close="handleCloseSettings"
+      @save="handleSaveSettings"
+      @preview-theme="handlePreviewTheme"
+      @preview-motion="handlePreviewMotion"
+      @preview-ambience="handlePreviewAmbience"
+      @preview-glass="handlePreviewGlass"
+      @preview-zoom="handlePreviewZoom"
+      @reload-plugins="handleReloadPlugins"
+      @refresh-quota="handleRefreshQuota"
+    />
+  </div>
+</template>
+
+<style scoped>
+.shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-root);
+  position: relative;
+  overflow: hidden;
+  transition: background 0.22s ease;
+}
+
+/* Glass (DESIGN.md "Glass"): the tinted window background is #app's (main.css), so a
+   parked shell still shows it; content surfaces keep their opaque colours. */
+html[data-glass] .shell {
+  background: transparent;
+}
+
+/* Summon (DESIGN.md "Motion"): parked transparent right before the window hides
+   (data-enter='pre', see handleWillHide), the shell fades in on the next show
+   instead of flashing the previous frame. */
+html[data-enter='pre'] .shell {
+  opacity: 0;
+}
+
+html[data-motion='full'][data-enter='run'] .shell {
+  animation: shellSummon 0.17s var(--ease-out) both;
+}
+
+html[data-motion='reduced'][data-enter='run'] .shell {
+  animation: shellFadeIn var(--dur-fast) ease-out both;
+}
+
+@keyframes shellSummon {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes shellFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+.shell.dragging::after {
+  content: '放開以附加檔案提問';
+  position: absolute;
+  inset: 10px;
+  border-radius: 12px;
+  border: 2px dashed var(--skin-accent);
+  background: color-mix(in srgb, var(--bg-root) 80%, transparent);
+  backdrop-filter: blur(4px);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 80;
+  pointer-events: none;
+}
+
+.ambient-glow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 130px;
+  background: var(--skin-glow);
+  pointer-events: none;
+  z-index: 0;
+  transition: background 0.3s ease;
+}
+
+.topbar {
+  container-type: inline-size;
+  container-name: topbar;
+  position: relative;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 46px;
+  padding: 0 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.preset-strip {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Full motion: the active-tab background is one box gliding between tabs. */
+.tab-indicator {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 8px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--specular);
+  pointer-events: none;
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    width var(--dur-base) var(--ease-out);
+}
+
+html[data-motion='full'] .tab-indicator {
+  display: block;
+}
+
+html[data-motion='full'] .preset-tab.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.preset-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.preset-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.preset-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.preset-tab.active {
+  background: var(--bg-active);
+  border-color: var(--border-subtle);
+  box-shadow: var(--specular);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.tab-icon {
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+  flex-shrink: 0;
+}
+
+.tab-busy {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--skin-accent);
+  animation: pulseBusy 1s infinite;
+}
+
+@keyframes pulseBusy {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.popover-anchor {
+  position: relative;
+}
+
+.glass-menu {
+  /* Both title-bar pop-ups open below their button, at the right (main.css qc-pop). */
+  --pop-origin: top right;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--bg-popover);
+  box-shadow: var(--shadow-popover);
+  z-index: 50;
+}
+
+.menu-group-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 4px 8px 4px;
+}
+
+.skin-menu {
+  width: min(452px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 70px));
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.skin-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding: 2px 4px 6px;
+}
+
+.skin-menu-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.divider-v {
+  width: 1px;
+  height: 15px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.zoom-control {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--specular);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.zoom-btn {
+  width: 20px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.zoom-readout {
+  min-width: 34px;
+  height: 100%;
+  padding: 0 3px;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+
+.zoom-readout:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.zoom-readout.modified {
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+.icon-btn {
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-btn.pinned {
+  color: var(--skin-accent);
+  background: var(--skin-accent-soft);
+}
+
+/* Full motion: buttons give a little under the press. */
+html[data-motion='full'] .icon-btn:active,
+html[data-motion='full'] .attach-btn:active,
+html[data-motion='full'] .submit-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.add-btn {
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+
+.banner {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--warning) 11%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--warning) 25%, transparent);
+  color: var(--warning);
+}
+
+.banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.chat-canvas {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 14px 8px;
+  min-height: 0;
+}
+
+.empty-state {
+  width: 100%;
+  max-width: 100%;
+  margin: 16px 0 0;
+}
+
+.hero-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--specular);
+  margin-bottom: 18px;
+}
+
+/* Glass (DESIGN.md "Glass"): the preset header is a label, not reading text. A faint
+   veil of the text colour over the window tint (another layer of surface colour would
+   stack into a solid block) keeps it reading as a frosted card. */
+html[data-glass] .hero-row {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+
+.hero-squircle {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hero-copy h1 {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.hero-copy p {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.command-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 6px;
+  letter-spacing: 0.03em;
+}
+
+.command-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.command-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.cmd-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cmd-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cmd-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-return {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--bg-kbd);
+  border: 1px solid var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex-shrink: 0;
+}
+
+.command-row:hover .cmd-return {
+  opacity: 1;
+}
+
+.jump-latest-wrap {
+  position: sticky;
+  bottom: 6px;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.jump-latest {
+  pointer-events: auto;
+  transform: translateY(-100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-popover);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.jump-latest:hover {
+  color: var(--skin-accent);
+  border-color: var(--skin-accent);
+}
+
+.messages-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+}
+
+.toast {
+  position: absolute;
+  bottom: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  box-shadow: var(--shadow-popover);
+  /* above the settings backdrop (60) and teleported popovers (3000) */
+  z-index: 4000;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.composer-area {
+  position: relative;
+  z-index: 5;
+  padding: 8px 14px 10px;
+  flex-shrink: 0;
+}
+
+.slash-palette {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 14px;
+  right: 14px;
+  max-height: 270px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--bg-popover);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-popover);
+  z-index: 25;
+}
+
+.slash-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.slash-row:hover,
+.slash-row.active {
+  background: var(--bg-active);
+}
+
+/* Full motion: the active-row background glides (it follows the mouse through
+   handleSlashMouseMove, so hover needs no background of its own). */
+.slash-highlight {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: 7px;
+  background: var(--bg-active);
+  pointer-events: none;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    height var(--dur-fast) var(--ease-out);
+}
+
+html[data-motion='full'] .slash-highlight {
+  display: block;
+}
+
+html[data-motion='full'] .slash-row:hover,
+html[data-motion='full'] .slash-row.active {
+  background: transparent;
+}
+
+.slash-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.slash-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.slash-icon.tool {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.slash-icon.plugin {
+  background: color-mix(in srgb, var(--skin-accent-2) 16%, transparent);
+  color: var(--skin-accent-2);
+}
+
+.slash-cmd {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--skin-accent);
+  flex-shrink: 0;
+}
+
+.slash-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.slash-desc {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.instant-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--specular);
+}
+
+.instant-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.instant-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.instant-badge.web {
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+}
+
+.instant-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.instant-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.instant-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instant-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.attach-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  padding: 0 2px;
+}
+
+.attach-item {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(4px);
+  cursor: zoom-out;
+}
+
+.image-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  cursor: default;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  cursor: pointer;
+}
+
+.lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.attach-item.file {
+  width: auto;
+  min-width: 150px;
+  max-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 26px 0 9px;
+}
+
+.attach-file-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--skin-accent-soft);
+  color: var(--skin-accent);
+}
+
+.attach-file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.attach-file-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attach-file-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.attach-item img {
+  cursor: zoom-in;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attach-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.composer-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--specular);
+  border-radius: 12px;
+  padding: 7px 8px 7px 9px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+/* Full motion: a light runs around the border while the active preset generates
+   (::after), and the border flashes once when the reply is done (::before). Both
+   rings exist only in those states, so an idle composer costs nothing. */
+.composer-box::before,
+.composer-box::after {
+  content: '';
+  display: none;
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.composer-box::before {
+  background: var(--skin-accent);
+}
+
+.composer-box::after {
+  background: conic-gradient(
+    from var(--qc-angle),
+    transparent 0turn 0.55turn,
+    var(--skin-accent) 0.8turn,
+    var(--skin-accent-2) 0.93turn,
+    transparent 1turn
+  );
+}
+
+html[data-motion='full'] .composer-box.generating::after {
+  display: block;
+  animation:
+    composerFlow 2.6s linear infinite,
+    composerFadeIn var(--dur-slow) ease-out;
+}
+
+html[data-motion='full'] .composer-box.just-done:not(.generating)::after {
+  display: block;
+  animation:
+    composerFlow 2.6s linear infinite,
+    composerFadeOut 0.7s ease-out forwards;
+}
+
+html[data-motion='full'] .composer-box.just-done:not(.generating)::before {
+  display: block;
+  animation: composerFlash 0.7s ease-out forwards;
+}
+
+@keyframes composerFlow {
+  to {
+    --qc-angle: 1turn;
+  }
+}
+
+@keyframes composerFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes composerFadeOut {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes composerFlash {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.composer-box.multiline {
+  align-items: flex-end;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.composer-box:focus-within {
+  border-color: var(--skin-composer-focus);
+  box-shadow: 0 0 0 3px var(--skin-composer-ring), var(--specular);
+}
+
+.attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.attach-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-box textarea {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 0;
+  margin: 0;
+  height: 22px;
+  font-size: 14px;
+  line-height: 22px;
+  max-height: 136px;
+  color: var(--text-primary);
+  overflow-y: auto;
+}
+
+.composer-box textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.submit-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: var(--skin-accent);
+  color: var(--skin-accent-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.submit-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.submit-btn:disabled {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.submit-btn.stop {
+  position: relative;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.stop-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--skin-accent);
+  border-right-color: var(--skin-accent-soft);
+  animation: spinRing 0.9s linear infinite;
+  pointer-events: none;
+}
+
+.stop-glyph {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--text-secondary);
+  transition: background 0.14s ease, transform 0.14s ease;
+}
+
+.submit-btn.stop:hover {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+}
+
+.submit-btn.stop:hover .stop-glyph {
+  background: var(--text-primary);
+  transform: scale(0.92);
+}
+
+@keyframes spinRing {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Bottom Action Bar */
+.action-bar {
+  container-type: inline-size;
+  container-name: actionbar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 13px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+html[data-glass] .action-bar {
+  background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+}
+
+.bar-left,
+.bar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.bar-left {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.bar-right {
+  flex-shrink: 0;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
+.status-dot.busy {
+  background: var(--skin-accent);
+  animation: pulseBusy 1s infinite;
+}
+
+.bar-label {
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hotkey-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.action-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* The keycaps of a hint light up when its shortcut is pressed (see flashHint). */
+html[data-motion='full'] .action-hint.flash .kbd {
+  animation: kbdPress 0.45s var(--ease-out);
+}
+
+html[data-motion='reduced'] .action-hint.flash .kbd {
+  animation: kbdLight 0.45s ease-out;
+}
+
+@keyframes kbdPress {
+  from {
+    background: var(--skin-accent-soft);
+    border-color: var(--skin-accent);
+    color: var(--skin-accent);
+    transform: translateY(1px);
+  }
+}
+
+@keyframes kbdLight {
+  from {
+    background: var(--skin-accent-soft);
+    border-color: var(--skin-accent);
+    color: var(--skin-accent);
+  }
+}
+
+.shortcuts-btn {
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.shortcuts-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.bar-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+@container actionbar (max-width: 650px) {
+  .hint-speak,
+  .sep-speak {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 540px) {
+  .hint-clear,
+  .sep-clear {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 450px) {
+  .hint-copy,
+  .sep-copy {
+    display: none;
+  }
+}
+
+@container actionbar (max-width: 360px) {
+  .hotkey-readout,
+  .shortcuts-btn-label {
+    display: none;
+  }
+}
+
+@media (max-width: 650px) {
+  .hint-speak,
+  .sep-speak {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .hint-clear,
+  .sep-clear {
+    display: none;
+  }
+}
+
+@media (max-width: 450px) {
+  .hint-copy,
+  .sep-copy {
+    display: none;
+  }
+}
+
+/* Responsive topbar protection down to minimum layout width (520px) */
+@container topbar (max-width: 600px) {
+  .zoom-btn {
+    display: none;
+  }
+
+  .zoom-readout {
+    border-left: none;
+    border-right: none;
+    padding: 0 6px;
+  }
+
+  .topbar-actions :deep(.msel--topbar .msel-name) {
+    max-width: 90px;
+  }
+}
+
+@container topbar (max-width: 535px) {
+  .topbar {
+    gap: 5px;
+    padding: 0 8px;
+  }
+
+  .divider-v {
+    margin: 0 1px;
+  }
+
+  .topbar-actions :deep(.msel--topbar .msel-effort) {
+    display: none;
+  }
+}
+
+/* Frameless 8-Direction Resize Handles */
+.win-resize-handle {
+  position: fixed;
+  z-index: 9500;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.win-resize-handle.edge-n {
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.win-resize-handle.edge-s {
+  bottom: 0;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.win-resize-handle.edge-w {
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.win-resize-handle.edge-e {
+  right: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.win-resize-handle.edge-nw {
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nwse-resize;
+}
+
+.win-resize-handle.edge-ne {
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nesw-resize;
+}
+
+.win-resize-handle.edge-sw {
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nesw-resize;
+}
+
+.win-resize-handle.edge-se {
+  bottom: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nwse-resize;
+}
+
+@media (max-width: 360px) {
+  .hotkey-readout {
+    display: none;
+  }
+}
+</style>
