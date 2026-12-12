@@ -1789,7 +1789,7 @@ onUnmounted(() => {
           @click="showShortcuts = true"
         >
           <span class="shortcuts-btn-label">快捷鍵</span>
-          <span class="kbd">?</span>
+          <span class="kbd">F1</span>
         </button>
       </div>
     </footer>
