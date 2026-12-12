@@ -154,6 +154,8 @@ export function resolveShortcutUrl(shortcut: WebShortcut, rawQuery: string): str
   return tpl + encoded
 }
 
+const patternCache = new Map<string, RegExp>()
+
 export function matchAutoPatternShortcut(
   text: string,
   shortcuts: WebShortcut[]
@@ -164,7 +166,12 @@ export function matchAutoPatternShortcut(
     const pat = (sc.autoPattern || '').trim()
     if (!pat) continue
     try {
-      const re = new RegExp(pat)
+      // This runs on every composer keystroke, so compile each pattern only once.
+      let re = patternCache.get(pat)
+      if (!re) {
+        re = new RegExp(pat)
+        patternCache.set(pat, re)
+      }
       if (re.test(trimmed)) {
         return { shortcut: sc, url: resolveShortcutUrl(sc, trimmed) }
       }

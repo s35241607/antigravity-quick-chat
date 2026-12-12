@@ -16,8 +16,8 @@ log = logging.getLogger("quick-chat")
 # Private user32 instance: argtypes declared below must not leak into the shared
 # ctypes.windll.user32 that pywebview uses (e.g. its window.move passes None to
 # SetWindowPos, which our c_ssize_t hWndInsertAfter declaration would reject).
-user32 = ctypes.WinDLL("user32")
-kernel32 = ctypes.windll.kernel32
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = getattr(ctypes.windll, "shell32", None)
 dwmapi = getattr(ctypes.windll, "dwmapi", None)
 
@@ -60,6 +60,7 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 VK_CONTROL = 0x11
+VK_LBUTTON = 0x01
 VK_MENU = 0x12
 VK_SHIFT = 0x10
 VK_LCONTROL = 0xA2
@@ -84,6 +85,18 @@ kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalUnlock.restype = wintypes.BOOL
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
+kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.LoadImageW.argtypes = [
+    wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+]
+user32.LoadImageW.restype = wintypes.HANDLE
 user32.GetClipboardData.argtypes = [wintypes.UINT]
 user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
@@ -257,7 +270,7 @@ class SingleInstanceLock:
         handle = kernel32.CreateMutexW(None, False, self._name)
         if not handle:
             return True
-        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
             return False
         self._handle = handle
@@ -315,7 +328,7 @@ class MultiHotkeyManager:
                 self.statuses[name] = (True, None)
                 next_id += 1
             else:
-                err_code = kernel32.GetLastError()
+                err_code = ctypes.get_last_error()
                 self.statuses[name] = (
                     False,
                     f"無法註冊 {hk_clean}（錯誤碼 {err_code}，可能被其他應用程式佔用）",
@@ -363,22 +376,19 @@ class MultiHotkeyManager:
             user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
 
 
-# Backwards-compatible single-hotkey helper (used by quick diagnostic scripts)
-class GlobalHotkeyManager(MultiHotkeyManager):
-    def __init__(self, hotkey: str, on_trigger: Callable[[], None]) -> None:
-        super().__init__({"main": hotkey}, {"main": on_trigger})
-
-    @property
-    def active(self) -> bool:
-        return self.get_status("main")[0]
-
-    @property
-    def error(self) -> str | None:
-        return self.get_status("main")[1]
+def _open_clipboard() -> bool:
+    """OpenClipboard with a short retry: clipboard managers, RDP and Office hold it
+    for a few ms right after a copy, and a single failed attempt used to read as
+    "nothing selected"."""
+    for _ in range(8):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def get_clipboard_text() -> str | None:
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard():
         return None
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -398,7 +408,7 @@ def get_clipboard_text() -> str | None:
 
 
 def set_clipboard_text(text: str) -> bool:
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard():
         return False
     try:
         user32.EmptyClipboard()
@@ -408,10 +418,13 @@ def set_clipboard_text(text: str) -> bool:
             return False
         ptr = kernel32.GlobalLock(hmem)
         if not ptr:
+            kernel32.GlobalFree(hmem)
             return False
         ctypes.memmove(ptr, encoded, len(encoded))
         kernel32.GlobalUnlock(hmem)
-        user32.SetClipboardData(CF_UNICODETEXT, hmem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+            kernel32.GlobalFree(hmem)  # ownership only moves to the system on success
+            return False
         return True
     except Exception:
         return False
@@ -506,14 +519,11 @@ def collapse_selection_to_end(hwnd: int) -> None:
         pass
 
 
-def capture_selected_text(
-    restore_previous: bool = True,
-    fallback_to_start: bool = False,
-) -> tuple[str, bool] | str:
-    """Release modifier keys, send Ctrl+C to active window, and capture selected text.
-    When fallback_to_start=True and nothing is highlighted, automatically selects from
-    the current caret to the beginning of the text box (Ctrl+Shift+Home, then Shift+Home)
-    and returns (captured_text, auto_selected)."""
+def capture_selected_text() -> tuple[str, bool]:
+    """Release modifier keys, send Ctrl+C to the active window and capture the selected
+    text. When nothing is highlighted, selects from the caret to the beginning of the
+    text box (Ctrl+Shift+Home, then Shift+Home). Returns (captured_text, auto_selected)
+    and restores the previous clipboard text afterwards."""
     prev_text = get_clipboard_text()
 
     # Wait for the hotkey's physical modifiers (e.g. Alt+E / Alt+Q) to come up, then
@@ -529,7 +539,7 @@ def capture_selected_text(
     captured = _send_ctrl_c_and_read(timeout_s=0.35)
     auto_selected = False
 
-    if not captured and fallback_to_start:
+    if not captured:
         # 1. Select from caret to the very start of the input box (Ctrl+Shift+Home)
         _send_select_to_start(include_ctrl=True)
         time.sleep(0.04)
@@ -544,16 +554,14 @@ def capture_selected_text(
             if captured:
                 auto_selected = True
 
-    if restore_previous and prev_text is not None and captured:
+    if prev_text is not None and captured:
         def _restore() -> None:
             time.sleep(0.12)
             set_clipboard_text(prev_text)
 
         threading.Thread(target=_restore, daemon=True).start()
 
-    if fallback_to_start:
-        return captured, auto_selected
-    return captured
+    return captured, auto_selected
 
 
 def activate_window(hwnd: int) -> bool:
@@ -1122,15 +1130,17 @@ def _uia_focus_probe() -> tuple[str, tuple[int, int, int, int] | None]:
     return state, rect
 
 
-def _uia_focus_state() -> str:
-    return _uia_focus_probe()[0]
-
-
 def probe_focused_text(timeout_s: float = 0.6) -> dict[str, object]:
     """Single UI Automation pass over the focused element, bounded by `timeout_s`.
-    Returns {"state": <see detect_focused_text_state>, "rect": (l, t, r, b) | None},
-    where rect is the screen rect of the selection (or the caret / focused edit box)
-    for anchoring the floating toolbar. Must run before anything steals focus."""
+    Returns {"state": ..., "rect": (l, t, r, b) | None}, where rect is the screen rect
+    of the selection (or the caret / focused edit box) for anchoring the floating
+    toolbar, and state classifies where the selection lives:
+    - "editable": focus is an editable text control that holds the selection
+    - "edit-no-selection": focus is editable but holds no selection (selection is elsewhere,
+      e.g. a chat bubble while the input box keeps keyboard focus)
+    - "readonly": focus is read-only content (web page text, document viewer, label)
+    - "unknown": UIA unavailable or timed out
+    Must run before anything steals focus (e.g. the floating tooltip)."""
     result: dict[str, object] = {"state": "unknown", "rect": None}
 
     def _probe() -> None:
@@ -1145,17 +1155,6 @@ def probe_focused_text(timeout_s: float = 0.6) -> dict[str, object]:
     t.start()
     t.join(timeout_s)
     return dict(result)
-
-
-def detect_focused_text_state(timeout_s: float = 0.6) -> str:
-    """Classify where the current selection lives, via UI Automation on the focused element:
-    - "editable": focus is an editable text control that holds the selection
-    - "edit-no-selection": focus is editable but holds no selection (selection is elsewhere,
-      e.g. a chat bubble while the input box keeps keyboard focus)
-    - "readonly": focus is read-only content (web page text, document viewer, label)
-    - "unknown": UIA unavailable or timed out
-    Must run before anything steals focus (e.g. the floating tooltip)."""
-    return str(probe_focused_text(timeout_s)["state"])
 
 
 def resize_window_centered(
@@ -1223,6 +1222,93 @@ def resize_window_centered(
         return False
 
 
+def interactive_resize_window(
+    hwnd: int,
+    edge: str,
+    min_logical_width: int = 520,
+    min_logical_height: int = 380,
+) -> tuple[int, int] | None:
+    """Smooth Win32 8-direction drag-resize loop for frameless windows.
+
+    Tracks physical screen cursor while VK_LBUTTON is held, clamping strictly to
+    (min_logical_width, min_logical_height) scaled by per-monitor DPI so the
+    opposite anchor edge never drifts. Returns final (logical_w, logical_h) or None.
+    """
+    valid_edges = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
+    if not hwnd or edge not in valid_edges:
+        return None
+    start_rect = get_window_rect(hwnd)
+    start_pt = get_cursor_point()
+    if not start_rect or not start_pt:
+        return None
+
+    l0, t0, r0, b0 = start_rect
+    sx, sy = start_pt
+    dpi_scale = get_window_dpi(hwnd) / 96.0
+
+    # Clamp minimum size to current monitor work area so a small screen never locks up.
+    rects = get_window_monitor_rects(hwnd)
+    work_top = -10000
+    work_w = 10000
+    work_h = 10000
+    if rects:
+        _mon, (wl, wt, wr, wb) = rects
+        work_top = wt
+        work_w = max(320, wr - wl)
+        work_h = max(260, wb - wt)
+
+    min_w = min(work_w, max(240, int(round(min_logical_width * dpi_scale))))
+    min_h = min(work_h, max(220, int(round(min_logical_height * dpi_scale))))
+
+    has_w = "w" in edge
+    has_e = "e" in edge
+    has_n = "n" in edge
+    has_s = "s" in edge
+
+    last_rect = start_rect
+    deadline = time.monotonic() + 60.0
+
+    while time.monotonic() < deadline:
+        if not user32.IsWindow(wintypes.HWND(hwnd)):
+            break
+        if not (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000):
+            break
+        pt = get_cursor_point()
+        if pt:
+            dx = pt[0] - sx
+            dy = pt[1] - sy
+            nl, nt, nr, nb = l0, t0, r0, b0
+            if has_e:
+                nr = max(l0 + min_w, r0 + dx)
+            if has_w:
+                nl = min(r0 - min_w, l0 + dx)
+            if has_s:
+                nb = max(t0 + min_h, b0 + dy)
+            if has_n:
+                nt = max(work_top, min(b0 - min_h, t0 + dy))
+
+            next_rect = (nl, nt, nr, nb)
+            if next_rect != last_rect:
+                user32.SetWindowPos(
+                    wintypes.HWND(hwnd),
+                    0,
+                    int(nl),
+                    int(nt),
+                    int(nr - nl),
+                    int(nb - nt),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+                last_rect = next_rect
+        time.sleep(0.008)
+
+    final_rect = get_window_rect(hwnd) or last_rect
+    fl, ft, fr, fb = final_rect
+    final_dpi = get_window_dpi(hwnd) / 96.0
+    logical_w = max(min_logical_width, int(round((fr - fl) / final_dpi)))
+    logical_h = max(min_logical_height, int(round((fb - ft) / final_dpi)))
+    return logical_w, logical_h
+
+
 def set_app_user_model_id(app_id: str = "Antigravity.QuickChat") -> None:
     if shell32 is None:
         return
@@ -1232,15 +1318,22 @@ def set_app_user_model_id(app_id: str = "Antigravity.QuickChat") -> None:
         pass
 
 
+# Icon handles per .ico path. Loaded once: this runs on every show_window, and fresh
+# LoadImageW handles each time would leak until the 10k USER-object limit.
+_icon_cache: dict[str, tuple[int | None, int | None]] = {}
+
+
 def set_window_icon(hwnd: int, ico_path: str) -> None:
     if not hwnd or not ico_path:
         return
     try:
-        user32.LoadImageW.restype = wintypes.HANDLE
-        h_small = user32.LoadImageW(None, ico_path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
-        h_big = user32.LoadImageW(None, ico_path, IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
-        if not h_big:
-            h_big = user32.LoadImageW(None, ico_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        if ico_path not in _icon_cache:
+            small = user32.LoadImageW(None, ico_path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            big = user32.LoadImageW(
+                None, ico_path, IMAGE_ICON, 48, 48, LR_LOADFROMFILE
+            ) or user32.LoadImageW(None, ico_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+            _icon_cache[ico_path] = (small, big)
+        h_small, h_big = _icon_cache[ico_path]
         if h_small:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
         if h_big:
@@ -1291,6 +1384,7 @@ def copy_to_clipboard(text: str) -> None:
             input=text.encode("utf-16le"),
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=False,
+            timeout=3,
         )
     except Exception:
         pass
@@ -1318,7 +1412,9 @@ def set_startup_enabled(enabled: bool, pythonw_path: Path, app_path: Path) -> bo
                 f'WshShell.CurrentDirectory = "{cwd_esc}"\n'
                 f'WshShell.Run """{py_esc}"" ""{app_esc}""", 0, False\n'
             )
-            vbs.write_text(script, encoding="utf-8")
+            # UTF-16 with BOM: Windows Script Host reads BOM-less files as ANSI, which
+            # breaks non-ASCII profile / install paths.
+            vbs.write_text(script, encoding="utf-16")
             return True
         else:
             if vbs.exists():

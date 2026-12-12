@@ -9,7 +9,7 @@ import HotkeyRecorder from '../HotkeyRecorder.vue'
 import ModelSelect from '../ModelSelect.vue'
 import { useSettingsContext } from './context'
 
-const { draft, models, quotaGroups, hotkeyError, translateHotkeyError } = useSettingsContext()
+const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota, hotkeyError, translateHotkeyError } = useSettingsContext()
 
 const idleOptions: SelectOption[] = [
   { value: 15, label: '15 分鐘' },
@@ -107,6 +107,10 @@ const idleOptions: SelectOption[] = [
             v-model="draft.defaultModel"
             :models="models"
             :quota-groups="quotaGroups"
+            :engine-icons="engineIcons"
+            refreshable
+            :refreshing="refreshingQuota"
+            @refresh="refreshQuota"
           />
         </div>
         <div class="field">

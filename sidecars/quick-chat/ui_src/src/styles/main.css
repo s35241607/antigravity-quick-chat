@@ -627,8 +627,11 @@ select {
   color: inherit;
 }
 
+/* Keyboard-first app: every button shows a focus ring for Tab / arrow navigation
+   (mouse clicks do not match :focus-visible). */
 button:focus-visible {
-  outline: none;
+  outline: 2px solid var(--skin-accent);
+  outline-offset: 1px;
 }
 
 ::-webkit-scrollbar {
@@ -886,10 +889,6 @@ button:focus-visible {
   color: var(--skin-accent);
 }
 
-.act-btn:focus-visible {
-  outline: 2px solid var(--skin-accent);
-  outline-offset: 1px;
-}
 
 .act-btn.ghost {
   background: transparent;

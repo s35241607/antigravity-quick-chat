@@ -37,18 +37,34 @@ function handleOutsideClick(e: MouseEvent) {
   }
 }
 
+// Esc closes only this dropdown (capture phase), not the Settings modal behind it.
+function handleKeydown(e: KeyboardEvent) {
+  if (!open.value || e.key !== 'Escape') return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  open.value = false
+}
+
 onMounted(() => {
   window.addEventListener('mousedown', handleOutsideClick)
+  window.addEventListener('keydown', handleKeydown, true)
 })
 
 onUnmounted(() => {
   window.removeEventListener('mousedown', handleOutsideClick)
+  window.removeEventListener('keydown', handleKeydown, true)
 })
 </script>
 
 <template>
   <div ref="rootRef" class="cselect" :class="{ open }">
-    <button type="button" class="cselect-trigger" @click="open = !open">
+    <button
+      type="button"
+      class="cselect-trigger"
+      aria-haspopup="listbox"
+      :aria-expanded="open"
+      @click="open = !open"
+    >
       <span class="cselect-label">{{ selectedLabel }}</span>
       <ChevronDown :size="13" class="cselect-chev" />
     </button>

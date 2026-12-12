@@ -1,34 +1,58 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ChevronDown } from 'lucide-vue-next'
 import ModelPicker from './ModelPicker.vue'
 import { effortLabel, useModelFamilies } from '../composables/useModelFamilies'
-import type { ModelEngine, ModelOption, QuotaGroup } from '../types'
+import { ENGINE_LABELS, engineOfModel, type ModelEngine, type ModelOption, type QuotaGroup } from '../types'
+import { headlinePercent, quotaFor, quotaTone } from '../utils/quota'
 
-/** Settings-dialog model field: a select-style trigger that opens the shared picker. */
-const props = defineProps<{
-  modelValue: string
-  models: ModelOption[]
-  quotaGroups: QuotaGroup[]
-  /** Default model slug; enables the "follow default" choice ("" value). */
-  followDefault?: string
+/**
+ * Unified model selector shared by the main topbar (`variant="topbar"`) and
+ * Settings form fields (`variant="field"`). Handles zoom-safe viewport
+ * positioning, Escape-key layering, and hosts the shared ModelPicker popover.
+ */
+const props = withDefaults(
+  defineProps<{
+    modelValue: string
+    models: ModelOption[]
+    quotaGroups: QuotaGroup[]
+    /** Official system app icons keyed by tab id ('agy' | 'claude' | 'codex'). */
+    engineIcons?: Record<string, string>
+    /** 'topbar' = compact title-bar pill; 'field' = full-width Settings input. */
+    variant?: 'topbar' | 'field'
+    /** Default model slug; enables the "follow default" choice ("" value). */
+    followDefault?: string
+    refreshable?: boolean
+    refreshing?: boolean
+  }>(),
+  {
+    variant: 'field',
+    followDefault: undefined,
+    refreshable: false,
+    refreshing: false,
+  }
+)
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', slug: string): void
+  (e: 'refresh'): void
+  (e: 'open-change', open: boolean): void
 }>()
 
-const emit = defineEmits<{ (e: 'update:modelValue', slug: string): void }>()
-
-const ENGINE_CHIP: Record<ModelEngine, string> = {
-  agy: 'Antigravity',
-  'claude-code': 'Claude',
-  codex: 'Codex',
-  'gemini-api': 'Gemini API',
-  'claude-api': 'Claude API',
+const TOPBAR_ENGINE_PREFIX: Record<ModelEngine, string> = {
+  agy: '',
+  'claude-code': 'Claude · ',
+  'claude-api': 'API · ',
+  'gemini-api': 'API · ',
+  codex: 'Codex · ',
 }
 
 const open = ref(false)
+const openedAt = ref(0)
 const triggerRef = ref<HTMLElement | null>(null)
 const popRef = ref<HTMLElement | null>(null)
 const popStyle = ref<Record<string, string>>({})
-const compact = ref(false)
+const openDirection = ref<'down' | 'up'>('down')
 
 const effective = computed(() => props.modelValue || props.followDefault || '')
 const { familyOf, effortOf } = useModelFamilies(
@@ -36,122 +60,314 @@ const { familyOf, effortOf } = useModelFamilies(
   effective
 )
 
+const activeGroup = computed(() => {
+  const slug = effective.value
+  return quotaFor(props.quotaGroups, engineOfModel(slug), slug)
+})
+
+const activeQuotaPercent = computed(() => headlinePercent(activeGroup.value))
+
+const dotColor = computed(() =>
+  activeGroup.value?.status === 'disconnected'
+    ? 'var(--danger)'
+    : quotaTone(activeQuotaPercent.value)
+)
+
 const display = computed(() => {
-  const fam = familyOf(effective.value)
-  const name = fam?.label ?? effective.value
-  const effort = fam ? effortOf(effective.value) : ''
+  const slug = effective.value
+  const fam = familyOf(slug)
+  const effort = fam ? effortOf(slug) : ''
+  const following = props.followDefault !== undefined && !props.modelValue
+
+  if (props.variant === 'topbar') {
+    let name: string
+    if (!fam) {
+      name = slug.replace(/^(cc|capi|codex|gapi):/, '').split('@')[0]
+    } else {
+      const short = fam.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
+      name = (TOPBAR_ENGINE_PREFIX[fam.engine] ?? '') + short
+    }
+    return {
+      prefix: '',
+      name,
+      effort: effort ? effortLabel(effort) : '',
+      engine: fam ? ENGINE_LABELS[fam.engine] : '',
+    }
+  }
+
   return {
-    prefix: props.followDefault !== undefined && !props.modelValue ? '跟隨預設 · ' : '',
-    name,
+    prefix: following ? '跟隨預設 · ' : '',
+    name: fam?.label ?? slug,
     effort: effort ? effortLabel(effort) : '',
-    engine: fam ? ENGINE_CHIP[fam.engine] : '',
+    engine: fam ? ENGINE_LABELS[fam.engine] : '',
   }
 })
+
+/**
+ * Measure the effective CSS zoom ratio between getBoundingClientRect() viewport
+ * pixels and unscaled layout CSS pixels inside `<html style="zoom: ...">`.
+ */
+function getZoomScale(el: HTMLElement): number {
+  if (el.offsetWidth > 0) {
+    const measured = el.getBoundingClientRect().width / el.offsetWidth
+    if (Number.isFinite(measured) && measured > 0.25 && measured < 4) {
+      return measured
+    }
+  }
+  const raw = parseFloat(getComputedStyle(document.documentElement).zoom || '1')
+  return Number.isFinite(raw) && raw > 0 ? raw : 1
+}
 
 function place() {
   const el = triggerRef.value
   if (!el) return
-  const r = el.getBoundingClientRect()
-  const below = window.innerHeight - r.bottom - 12
-  const above = r.top - 12
+
+  const scale = getZoomScale(el)
+  const rawRect = el.getBoundingClientRect()
+
+  // Convert viewport coordinates into layout CSS pixels (zoom-invariant)
+  const vw = window.innerWidth / scale
+  const vh = window.innerHeight / scale
+  const left = rawRect.left / scale
+  const right = rawRect.right / scale
+  const top = rawRect.top / scale
+  const bottom = rawRect.bottom / scale
+
+  const EDGE = 10
+  const GAP = 6
+  const IDEAL_W = 374
+  const IDEAL_H = 505
+
+  const popW = Math.min(IDEAL_W, Math.max(260, vw - EDGE * 2))
+
+  // Align left edge with trigger when it fits; otherwise anchor to trigger's right edge
+  let popLeft = left
+  if (popLeft + popW > vw - EDGE) {
+    popLeft = right - popW
+  }
+  popLeft = Math.max(EDGE, Math.min(popLeft, vw - popW - EDGE))
+
+  const below = vh - bottom - GAP - EDGE
+  const above = top - GAP - EDGE
+  const bestSide = Math.max(below, above)
+
+  let maxH: number
   const style: Record<string, string> = {
-    left: `${Math.max(8, Math.min(r.left, window.innerWidth - 330))}px`,
+    left: `${Math.round(popLeft)}px`,
+    '--mp-width': `${Math.round(popW)}px`,
   }
-  compact.value = Math.max(below, above) < 480
-  if (below >= 380 || below >= above) {
-    style.top = `${r.bottom + 5}px`
-    style['--mp-max-height'] = `${Math.min(540, below)}px`
+
+  if (bestSide < 280 && vh - EDGE * 2 > bestSide + 60) {
+    // Trigger sits near vertical middle on a tight viewport: float cleanly within
+    // the full viewport height instead of cramping into a tiny 180-220px strip.
+    maxH = Math.max(220, Math.min(IDEAL_H, Math.floor(vh - EDGE * 2)))
+    const idealTop = Math.max(EDGE, Math.min(top - 24, vh - maxH - EDGE))
+    openDirection.value = 'down'
+    style.top = `${Math.round(idealTop)}px`
   } else {
-    style.bottom = `${window.innerHeight - r.top + 5}px`
-    style['--mp-max-height'] = `${Math.min(540, above)}px`
+    const openBelow = below >= 320 || below >= above
+    const availH = openBelow ? below : above
+    maxH = Math.max(200, Math.min(IDEAL_H, Math.floor(availH)))
+    openDirection.value = openBelow ? 'down' : 'up'
+    if (openBelow) {
+      style.top = `${Math.round(bottom + GAP)}px`
+    } else {
+      style.bottom = `${Math.round(vh - top + GAP)}px`
+    }
   }
+
+  style['--mp-max-height'] = `${maxH}px`
+
   popStyle.value = style
 }
 
-async function toggle() {
-  open.value = !open.value
-  if (open.value) {
-    place()
-    await nextTick()
-  }
+function setOpen(next: boolean) {
+  if (open.value === next) return
+  if (next) openedAt.value = performance.now()
+  open.value = next
+  emit('open-change', next)
 }
 
-function pick(slug: string) {
+async function toggle() {
+  if (open.value) {
+    setOpen(false)
+    return
+  }
+  place()
+  setOpen(true)
+  // Move focus out of the chat textarea so ↑/↓/←/→/Tab/Enter drive the picker cleanly
+  triggerRef.value?.focus()
+  await nextTick()
+  place()
+}
+
+function close() {
+  setOpen(false)
+}
+
+function pick(slug: string, keepOpen = false) {
   emit('update:modelValue', slug)
-  open.value = false
+  if (!keepOpen) {
+    setOpen(false)
+  }
+  // Intentionally do NOT re-run place() when keepOpen is true: changing effort
+  // alters the trigger badge width (e.g. Low -> Medium), which would shift the
+  // popover horizontally while the user is actively stepping efforts with ←/→.
 }
 
 function onDown(e: MouseEvent) {
   if (!open.value) return
   const t = e.target as Node
   if (triggerRef.value?.contains(t) || popRef.value?.contains(t)) return
-  open.value = false
+  setOpen(false)
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (!open.value) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    setOpen(false)
+    triggerRef.value?.focus()
+  }
 }
 
 function onScroll(e: Event) {
-  if (open.value && !popRef.value?.contains(e.target as Node)) open.value = false
+  if (!open.value) return
+  const target = e.target as Node
+  if (popRef.value?.contains(target)) return
+  // Only a scroll of something that contains the trigger moves the anchor; the chat
+  // auto-scrolling during a streamed reply must not close the picker.
+  if (triggerRef.value && target !== document && !target.contains(triggerRef.value)) return
+  // Ignore browser focus-scroll events fired right as the trigger is clicked
+  if (performance.now() - openedAt.value < 180) {
+    requestAnimationFrame(() => {
+      if (open.value) place()
+    })
+    return
+  }
+  setOpen(false)
 }
+
+function onResize() {
+  if (open.value) place()
+}
+
+// Re-place if root zoom changes while popover is open (e.g., topbar +/- or Ctrl+wheel)
+let zoomObserver: MutationObserver | null = null
+
+watch(open, (isOpen) => {
+  if (isOpen) {
+    zoomObserver?.disconnect()
+    zoomObserver = new MutationObserver(() => {
+      if (open.value) requestAnimationFrame(place)
+    })
+    zoomObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style'],
+    })
+  } else {
+    zoomObserver?.disconnect()
+    zoomObserver = null
+  }
+})
 
 onMounted(() => {
   window.addEventListener('mousedown', onDown, true)
+  window.addEventListener('keydown', onKeydown, true)
   window.addEventListener('scroll', onScroll, true)
-  window.addEventListener('resize', onScroll)
+  window.addEventListener('resize', onResize)
 })
+
 onUnmounted(() => {
+  zoomObserver?.disconnect()
   window.removeEventListener('mousedown', onDown, true)
+  window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('scroll', onScroll, true)
-  window.removeEventListener('resize', onScroll)
+  window.removeEventListener('resize', onResize)
 })
+
+defineExpose({ toggle, close, isOpen: open })
 </script>
 
 <template>
-  <button
-    ref="triggerRef"
-    type="button"
-    class="msel"
-    :class="{ open }"
-    @click.stop="toggle"
-  >
-    <span class="msel-name">{{ display.prefix }}{{ display.name }}</span>
-    <span v-if="display.effort" class="msel-effort">{{ display.effort }}</span>
-    <span v-if="display.engine" class="msel-engine">{{ display.engine }}</span>
-    <ChevronDown :size="13" class="msel-chev" />
-  </button>
+  <div class="msel-host" :class="`msel-host--${variant}`">
+    <button
+      ref="triggerRef"
+      type="button"
+      class="msel"
+      :class="[`msel--${variant}`, { open }]"
+      :title="variant === 'topbar' ? '切換模型與思考程度 (Ctrl+M · Ctrl+Shift+E 切換思考程度)' : undefined"
+      :aria-expanded="open"
+      aria-haspopup="dialog"
+      @click.stop="toggle"
+    >
+      <span class="msel-dot" :style="{ background: dotColor }" />
+      <span class="msel-name">{{ display.prefix }}{{ display.name }}</span>
+      <span v-if="display.effort" class="msel-effort">{{ display.effort }}</span>
+      <span
+        v-if="variant === 'topbar' && activeQuotaPercent !== null"
+        class="msel-quota"
+        :style="{ color: quotaTone(activeQuotaPercent) }"
+      >
+        {{ activeQuotaPercent }}%
+      </span>
+      <span v-else-if="variant === 'field' && display.engine" class="msel-engine">
+        {{ display.engine }}
+      </span>
+      <ChevronDown :size="variant === 'topbar' ? 12 : 13" class="msel-chev" />
+    </button>
+  </div>
+
   <Teleport to="body">
-    <div v-if="open" ref="popRef" class="msel-pop" :style="popStyle">
-      <ModelPicker
-        :models="models"
-        :model-value="modelValue"
-        :quota-groups="quotaGroups"
-        :follow-default="followDefault"
-        :compact="compact"
-        @select="pick"
-      />
-    </div>
+    <Transition :name="openDirection === 'down' ? 'msel-pop-down' : 'msel-pop-up'">
+      <div v-if="open" ref="popRef" class="msel-pop" :style="popStyle">
+        <ModelPicker
+          :models="models"
+          :model-value="modelValue"
+          :quota-groups="quotaGroups"
+          :engine-icons="engineIcons"
+          :follow-default="followDefault"
+          :refreshable="refreshable"
+          :refreshing="refreshing"
+          @select="pick"
+          @close="close"
+          @refresh="emit('refresh')"
+        />
+      </div>
+    </Transition>
   </Teleport>
 </template>
 
 <style scoped>
-.msel {
-  width: 100%;
-  height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.14s ease;
+.msel-host--topbar {
+  display: inline-flex;
+  flex-shrink: 0;
 }
 
-.msel:hover,
-.msel.open {
-  border-color: var(--skin-composer-focus);
+.msel-host--field {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* Shared trigger base */
+.msel {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.msel-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .msel-name {
@@ -162,10 +378,87 @@ onUnmounted(() => {
 }
 
 .msel-effort {
-  font-size: 11.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
   color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 17px;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.msel-chev {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.msel.open .msel-chev {
+  transform: rotate(180deg);
+  color: var(--skin-accent);
+}
+
+/* Variant: topbar compact pill */
+.msel--topbar {
+  gap: 6px;
+  height: 27px;
+  padding: 0 8px 0 9px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  box-shadow: var(--specular);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.msel--topbar:hover,
+.msel--topbar.open {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.msel--topbar.open {
+  border-color: var(--skin-composer-focus);
+}
+
+.msel--topbar .msel-name {
+  max-width: 124px;
+}
+
+.msel--topbar .msel-effort {
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.msel-quota {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Variant: Settings form field */
+.msel--field {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  height: 34px;
+  gap: 7px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.msel--field:hover,
+.msel--field.open {
+  border-color: var(--skin-composer-focus);
 }
 
 .msel-engine {
@@ -181,24 +474,50 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.msel-chev {
-  color: var(--text-muted);
-  flex-shrink: 0;
-  transition: transform 0.14s ease;
-}
-
-.msel-effort + .msel-chev,
-.msel-name + .msel-chev {
+.msel--field .msel-effort + .msel-chev,
+.msel--field .msel-name + .msel-chev {
   margin-left: auto;
 }
 
-.msel.open .msel-chev {
-  transform: rotate(180deg);
-  color: var(--skin-accent);
+/* Narrow Settings columns (e.g., 130%-150% unscaled zoom): keep model name readable */
+@container (max-width: 230px) {
+  .msel--field .msel-engine {
+    display: none;
+  }
+
+  .msel--field .msel-chev {
+    margin-left: auto;
+  }
 }
 
+@container (max-width: 155px) {
+  .msel--field .msel-effort {
+    display: none;
+  }
+}
+
+/* Teleported popover host */
 .msel-pop {
   position: fixed;
   z-index: 3000;
+}
+
+.msel-pop-down-enter-active,
+.msel-pop-down-leave-active,
+.msel-pop-up-enter-active,
+.msel-pop-up-leave-active {
+  transition: opacity 0.13s ease, transform 0.13s ease;
+}
+
+.msel-pop-down-enter-from,
+.msel-pop-down-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.985);
+}
+
+.msel-pop-up-enter-from,
+.msel-pop-up-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.985);
 }
 </style>

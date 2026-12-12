@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import threading
 import time
@@ -56,6 +57,21 @@ ANIM_INTERVAL_MS = 15
 BAR_PERIOD_S = 1.4
 SUCCESS_DARK = "#34D399"
 SUCCESS_LIGHT = "#059669"
+
+
+def _guarded(handler: Any) -> Any:
+    """Wrap a CLR event handler: a Python exception escaping into WinForms surfaces as
+    an unhandled .NET exception on the UI thread and can take the whole app down."""
+
+    @functools.wraps(handler)
+    def _wrapper(sender: Any, e: Any) -> None:
+        try:
+            handler(sender, e)
+        except Exception:
+            log.exception("tooltip handler %s failed", handler.__name__)
+
+    return _wrapper
+
 
 SKIN_PALETTES: dict[str, dict[str, Any]] = {
     "midnight": {
@@ -358,62 +374,41 @@ class FloatingSelectionTooltip:
         skin_id: str = "midnight",
         ui_zoom: int = 100,
     ) -> bool:
+        def _ui_show() -> None:
+            # A fresh selection: collapse the original-text panel again.
+            self._orig_expanded = False
+            self._result_elapsed = None
+            self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
+
+        return self._post(_ui_show, "show")
+
+    def _post(self, fn: Callable[[], None], what: str) -> bool:
+        """Run `fn` on the WinForms UI thread (inline when already there). Returns
+        False when there is no host window or the hand-off failed."""
         host = self._get_host_form()
         if host is None:
             return False
         try:
-            from System import Action  # type: ignore
-
-            def _ui_show() -> None:
-                # A fresh selection: collapse the original-text panel again.
-                self._orig_expanded = False
-                self._result_elapsed = None
-                self._show_on_ui_thread(text, actions, anchor, skin_id, ui_zoom)
-
             if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_show))
+                from System import Action  # type: ignore
+
+                host.BeginInvoke(Action(fn))
             else:
-                _ui_show()
+                fn()
             return True
         except Exception:
-            log.exception("FloatingSelectionTooltip.show failed")
+            log.exception("FloatingSelectionTooltip.%s failed", what)
             return False
 
     def show_busy(self, action_name: str) -> None:
-        host = self._get_host_form()
-        if host is None:
-            return
-        try:
-            from System import Action  # type: ignore
-
-            def _ui_busy() -> None:
-                self._show_status_on_ui_thread("busy", f"正在執行「{action_name}」")
-
-            if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_busy))
-            else:
-                _ui_busy()
-        except Exception:
-            log.exception("FloatingSelectionTooltip.show_busy failed")
+        self._post(
+            lambda: self._show_status_on_ui_thread("busy", f"正在執行「{action_name}」"),
+            "show_busy",
+        )
 
     def show_error(self, message: str) -> None:
-        host = self._get_host_form()
-        if host is None:
-            return
-        try:
-            from System import Action  # type: ignore
-
-            short = (message or "執行失敗").splitlines()[0][:64]
-
-            def _ui_err() -> None:
-                self._show_status_on_ui_thread("error", short)
-
-            if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_err))
-            else:
-                _ui_err()
-        except Exception:
-            pass
+        short = (message or "執行失敗").splitlines()[0][:64]
+        self._post(lambda: self._show_status_on_ui_thread("error", short), "show_error")
 
     def show_result(
         self, title: str, result: str, streaming: bool = False, elapsed: float | None = None
@@ -422,21 +417,10 @@ class FloatingSelectionTooltip:
         with Copy / Paste / Close in the header and Retry / Switch action / Original /
         Continue in the footer, instead of replacing the selection. ``streaming`` marks
         a partial answer that is still being written."""
-        host = self._get_host_form()
-        if host is None:
-            return
-        try:
-            from System import Action  # type: ignore
-
-            def _ui_result() -> None:
-                self._show_result_on_ui_thread(title, result, streaming, elapsed)
-
-            if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_result))
-            else:
-                _ui_result()
-        except Exception:
-            log.exception("FloatingSelectionTooltip.show_result failed")
+        self._post(
+            lambda: self._show_result_on_ui_thread(title, result, streaming, elapsed),
+            "show_result",
+        )
 
     def show_toast(self, message: str, kind: str = "success", duration: float = 1.6) -> None:
         """Briefly show a small confirmation pill near the selection WITHOUT taking
@@ -470,47 +454,26 @@ class FloatingSelectionTooltip:
             log.exception("FloatingSelectionTooltip.show_toast failed")
 
     def hide(self, restore_prev: bool = False) -> None:
-        host = self._get_host_form()
-        if host is None or self._form is None:
-            return
-        try:
-            from System import Action  # type: ignore
-
-            def _ui_hide() -> None:
-                self._hide_on_ui_thread(restore_prev=restore_prev)
-
-            if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_hide))
-            else:
-                _ui_hide()
-        except Exception:
-            pass
+        if self._form is not None:
+            self._post(lambda: self._hide_on_ui_thread(restore_prev=restore_prev), "hide")
 
     def dispose(self) -> None:
-        host = self._get_host_form()
-        if host is None or self._form is None:
+        if self._form is None:
             return
-        try:
-            from System import Action  # type: ignore
 
-            def _ui_dispose() -> None:
-                self._stop_timer()
-                if self._form is not None:
-                    try:
-                        self._form.Close()
-                        self._form.Dispose()
-                    except Exception:
-                        pass
-                    self._form = None
-                    self._handlers = ()
-                    self._visible = False
+        def _ui_dispose() -> None:
+            self._stop_timer()
+            if self._form is not None:
+                try:
+                    self._form.Close()
+                    self._form.Dispose()
+                except Exception:
+                    pass
+                self._form = None
+                self._handlers = ()
+                self._visible = False
 
-            if host.InvokeRequired:
-                host.BeginInvoke(Action(_ui_dispose))
-            else:
-                _ui_dispose()
-        except Exception:
-            pass
+        self._post(_ui_dispose, "dispose")
 
     def _stop_timer(self) -> None:
         if self._timer is not None:
@@ -610,6 +573,7 @@ class FloatingSelectionTooltip:
             except Exception:
                 log.exception("FloatingSelectionTooltip paint failed")
 
+        @_guarded
         def _on_mouse_move(_sender: Any, e: Any) -> None:
             idx = self._hit_test(int(e.X), int(e.Y))
             if idx != self._hover_idx:
@@ -617,12 +581,14 @@ class FloatingSelectionTooltip:
                 form.Cursor = WF.Cursors.Hand if idx >= 0 else WF.Cursors.Default
                 form.Invalidate()
 
+        @_guarded
         def _on_mouse_leave(_sender: Any, _e: Any) -> None:
             if self._hover_idx != -1:
                 self._hover_idx = -1
                 form.Cursor = WF.Cursors.Default
                 form.Invalidate()
 
+        @_guarded
         def _on_mouse_down(_sender: Any, e: Any) -> None:
             if e.Button != WF.MouseButtons.Left:
                 return
@@ -630,6 +596,7 @@ class FloatingSelectionTooltip:
             if idx >= 0:
                 self._trigger_item(self._rects[idx][4])
 
+        @_guarded
         def _on_key_down(_sender: Any, e: Any) -> None:
             code = int(e.KeyCode)
             if e.KeyCode == WF.Keys.Escape:
@@ -670,6 +637,7 @@ class FloatingSelectionTooltip:
                 e.SuppressKeyPress = True
                 self._trigger_item({"kind": "orig"})
 
+        @_guarded
         def _on_deactivate(_sender: Any, _e: Any) -> None:
             if not self._visible or self._mode in ("busy", "toast"):
                 return
@@ -1380,7 +1348,6 @@ class FloatingSelectionTooltip:
 
         g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias
 
-        pal = self._palette
         scale = self._dpi_scale
 
         def sc(v: float) -> float:

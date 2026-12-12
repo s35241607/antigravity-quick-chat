@@ -5,6 +5,7 @@ import base64
 import os
 import re
 import ssl
+import threading
 from collections import OrderedDict
 
 import aiohttp
@@ -27,6 +28,8 @@ VOICE_MAP: dict[str, str] = {
 }
 
 _CACHE_MAX = 64
+_CACHE_MAX_ITEM_CHARS = 400_000  # ~300 KB of MP3; longer clips are not worth pinning
+_cache_lock = threading.Lock()
 _AUDIO_CACHE: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
 
@@ -124,9 +127,11 @@ def synthesize_data_url(text: str, lang_hint: str = "", slow: bool = False) -> d
     rate = "-25%" if slow else "+0%"
     cache_key = (cleaned, voice, rate)
 
-    if cache_key in _AUDIO_CACHE:
-        _AUDIO_CACHE.move_to_end(cache_key)
-        return {"ok": True, "dataUrl": _AUDIO_CACHE[cache_key], "voice": voice}
+    with _cache_lock:  # JsApi calls arrive on separate threads
+        cached = _AUDIO_CACHE.get(cache_key)
+        if cached is not None:
+            _AUDIO_CACHE.move_to_end(cache_key)
+            return {"ok": True, "dataUrl": cached, "voice": voice}
 
     try:
         audio_bytes = asyncio.run(_synth_async(cleaned, voice, rate))
@@ -134,9 +139,11 @@ def synthesize_data_url(text: str, lang_hint: str = "", slow: bool = False) -> d
             return {"ok": False, "error": "語音合成結果為空"}
         b64 = base64.b64encode(audio_bytes).decode("ascii")
         data_url = f"data:audio/mpeg;base64,{b64}"
-        _AUDIO_CACHE[cache_key] = data_url
-        while len(_AUDIO_CACHE) > _CACHE_MAX:
-            _AUDIO_CACHE.popitem(last=False)
+        if len(data_url) <= _CACHE_MAX_ITEM_CHARS:
+            with _cache_lock:
+                _AUDIO_CACHE[cache_key] = data_url
+                while len(_AUDIO_CACHE) > _CACHE_MAX:
+                    _AUDIO_CACHE.popitem(last=False)
         return {"ok": True, "dataUrl": data_url, "voice": voice}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

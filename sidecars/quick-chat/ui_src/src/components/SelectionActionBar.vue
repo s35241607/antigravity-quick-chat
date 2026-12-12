@@ -105,6 +105,7 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .sel-title {
@@ -120,6 +121,8 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   border-radius: 999px;
   background: var(--bg-elevated);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sel-head-right {
@@ -139,6 +142,8 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   color: var(--text-secondary);
   font-size: 11px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sel-toggle-btn:hover {
@@ -207,6 +212,8 @@ const isLong = computed(() => props.text.length > 140 || props.text.includes('\n
   font-weight: 500;
   cursor: pointer;
   transition: all 0.13s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sel-action-btn:hover {

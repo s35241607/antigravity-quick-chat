@@ -89,7 +89,6 @@ class PluginManager:
 
     def __init__(self) -> None:
         self._py_modules: dict[str, tuple[Path, Any]] = {}
-        self._meta_cache: list[dict[str, Any]] = []
 
     def discover(self) -> list[dict[str, Any]]:
         plugins_dir = get_plugins_dir()
@@ -104,8 +103,7 @@ class PluginManager:
             elif path.suffix.lower() == ".json":
                 found.extend(self._load_json_plugin(path))
 
-        self._meta_cache = found
-        return list(found)
+        return found
 
     def _load_python_plugin(self, path: Path) -> dict[str, Any]:
         stem = path.stem
@@ -139,7 +137,7 @@ class PluginManager:
                 "filePath": str(path),
                 "error": None,
             }
-        except Exception as exc:
+        except BaseException as exc:  # incl. SystemExit: a plugin must never stop startup
             log.warning("Failed to load plugin %s: %s", path.name, exc)
             return {
                 "id": fallback_id,
@@ -214,14 +212,7 @@ class PluginManager:
         path, mod = entry
         try:
             out = mod.run(arg or "")
-            if isinstance(out, str):
-                result = {
-                    "title": str(getattr(mod, "PLUGIN", {}).get("name") or path.stem),
-                    "kind": "plugin",
-                    "items": [{"label": "輸出結果", "value": out, "mono": True}],
-                    "primaryCopy": out,
-                }
-            elif isinstance(out, dict):
+            if isinstance(out, dict):
                 result = {
                     "title": str(out.get("title") or getattr(mod, "PLUGIN", {}).get("name") or path.stem),
                     "subtitle": out.get("subtitle"),
@@ -271,8 +262,7 @@ class PluginManager:
     def open_plugins_folder(self) -> dict[str, Any]:
         plugins_dir = get_plugins_dir()
         try:
-            if hasattr(os, "startfile"):
-                os.startfile(str(plugins_dir))  # type: ignore[attr-defined]
+            os.startfile(str(plugins_dir))
             return {"ok": True, "path": str(plugins_dir)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

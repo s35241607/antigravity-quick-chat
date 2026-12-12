@@ -9,7 +9,7 @@ import ModelSelect from '../ModelSelect.vue'
 import { type Preset } from '../../types'
 import { useSettingsContext } from './context'
 
-const { draft, models, quotaGroups } = useSettingsContext()
+const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota } = useSettingsContext()
 
 const accentPalette = ['#60A5FA', '#F472B6', '#00F0FF', '#4ADE80', '#A78BFA', '#F59E0B', '#FB7185']
 const iconOptions = [
@@ -159,8 +159,12 @@ function deletePreset(id: string) {
             :model-value="selectedPreset.model || ''"
             :models="models"
             :quota-groups="quotaGroups"
+            :engine-icons="engineIcons"
             :follow-default="draft.defaultModel"
+            refreshable
+            :refreshing="refreshingQuota"
             @update:model-value="(v) => (selectedPreset!.model = v)"
+            @refresh="refreshQuota"
           />
         </div>
       </div>

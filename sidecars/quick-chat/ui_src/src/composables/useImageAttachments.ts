@@ -111,6 +111,8 @@ export function useImageAttachments(opts: {
     input.click()
   }
 
+  let reading = 0
+
   function addFile(file: File) {
     const kind = detectAttachmentKind(file)
     if (kind === 'office') {
@@ -121,7 +123,9 @@ export function useImageAttachments(opts: {
       showToast(`不支援「${file.name}」的格式（可附加圖片、PDF、音訊、影片與文字 / 程式碼檔）`)
       return
     }
-    if (pendingImages.value.length >= MAX_ATTACHMENTS) {
+    // Count files still being read too: dropping many at once would otherwise all
+    // pass this check before the first one lands in pendingImages.
+    if (pendingImages.value.length + reading >= MAX_ATTACHMENTS) {
       showToast(`單次最多附加 ${MAX_ATTACHMENTS} 個檔案`)
       return
     }
@@ -130,6 +134,11 @@ export function useImageAttachments(opts: {
       return
     }
     const reader = new FileReader()
+    reading++
+    reader.onloadend = () => {
+      reading--
+    }
+    reader.onerror = () => showToast(`無法讀取「${file.name}」`)
     reader.onload = () => {
       let dataUrl = String(reader.result || '')
       if (!dataUrl) return
@@ -149,10 +158,6 @@ export function useImageAttachments(opts: {
     reader.readAsDataURL(file)
   }
 
-  /** Kept for callers that only deal with images (clipboard screenshots). */
-  function addImageFile(file: File) {
-    if (file.type.startsWith('image/')) addFile(file)
-  }
 
   function handlePaste(e: ClipboardEvent) {
     const files = Array.from(e.clipboardData?.files || [])
@@ -197,8 +202,6 @@ export function useImageAttachments(opts: {
     openImagePreview,
     closeImagePreview,
     openFilePicker,
-    addFile,
-    addImageFile,
     handlePaste,
     handleFileInputChange,
     handleDragOver,

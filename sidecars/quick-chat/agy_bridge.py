@@ -309,6 +309,21 @@ def _save_temp_attachments(attachments: list[dict[str, Any]]) -> list[tuple[Path
     return saved
 
 
+def _purge_stale_attachments(max_age_s: float = 86400.0) -> None:
+    """Attachments are deleted with their session, but a killed process (e.g. the
+    plugin-update restart) leaves them behind; drop anything older than a day."""
+    cutoff = time.time() - max_age_s
+    try:
+        for path in get_scratch_dir().glob("paste_*"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _attachment_prompt(saved: list[tuple[Path, str, str]], text: str, tool: str = "view_file") -> str:
     if not saved:
         return text
@@ -425,6 +440,7 @@ class AgyBridge:
         self._last_spawn_at = 0.0
         self._stop_reaper = threading.Event()
         threading.Thread(target=self._reaper_loop, daemon=True, name="QuickChatReaper").start()
+        threading.Thread(target=_purge_stale_attachments, daemon=True, name="ScratchPurge").start()
 
     def has_active_streams(self) -> bool:
         with self._lock:
@@ -773,28 +789,26 @@ class AgyBridge:
             return  # API / Codex runs have no long-lived process to warm
 
         def _worker() -> None:
+            # _emit and _terminate_session block (UI-thread Invoke / proc.wait), so
+            # they must run after the lock is released: the UI thread takes the same
+            # lock in has_active_streams() and would deadlock against them.
             stale: PresetSession | None = None
             with self._lock:
                 existing = self._sessions.get(preset_id)
+                already_warm = False
                 if existing and existing.proc.poll() is None:
                     if existing.busy:
                         return
                     if existing.model == model:
                         existing.last_activity = time.monotonic()
-                        self._emit(
-                            {
-                                "type": "status",
-                                "presetId": preset_id,
-                                "statusText": "warm",
-                            }
-                        )
+                        already_warm = True
+                    else:
+                        stale = self._sessions.pop(preset_id, None)
+                if not already_warm:
+                    try:
+                        self._sessions[preset_id] = self._start_session(preset_id, model)
+                    except Exception:
                         return
-                    stale = self._sessions.pop(preset_id, None)
-                try:
-                    session = self._start_session(preset_id, model)
-                except Exception:
-                    return
-                self._sessions[preset_id] = session
 
             if stale is not None:
                 self._terminate_session(stale, auto_clean=self._auto_clean)
@@ -847,7 +861,7 @@ class AgyBridge:
             t0 = time.perf_counter()
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{urllib.parse.quote(model or 'gemini-2.5-flash')}:streamGenerateContent?alt=sse"
+                f"{urllib.parse.quote(model or 'gemini-2.5-flash', safe='')}:streamGenerateContent?alt=sse"
             )
             body: dict[str, Any] = {
                 "contents": history,
@@ -1322,6 +1336,7 @@ class AgyBridge:
 
         def _dispatch() -> None:
             try:
+                stale: PresetSession | None = None
                 with self._lock:
                     session = self._sessions.get(preset_id)
                     need_new = (
@@ -1330,10 +1345,12 @@ class AgyBridge:
                         or session.model != model
                     )
                     if need_new:
-                        if session is not None:
-                            self._terminate_session(session, auto_clean=auto_clean)
+                        stale = self._sessions.pop(preset_id, None)
                         session = self._start_session(preset_id, model)
                         self._sessions[preset_id] = session
+                if stale is not None:
+                    # Outside the lock: proc.wait() can take seconds.
+                    self._terminate_session(stale, auto_clean=auto_clean)
 
                 saved_files = _save_temp_attachments(img_list)
 
@@ -1411,7 +1428,7 @@ class AgyBridge:
             def _run_api() -> None:
                 url = (
                     "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{urllib.parse.quote(api_model)}:generateContent"
+                    f"{urllib.parse.quote(api_model, safe='')}:generateContent"
                 )
                 body: dict[str, Any] = {
                     "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],

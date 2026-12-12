@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
   Copy,
   CornerDownLeft,
   Eraser,
@@ -41,7 +40,7 @@ import {
 } from './composables/useImageAttachments'
 import { useQuota } from './composables/useQuota'
 import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
-import ModelPicker from './components/ModelPicker.vue'
+import ModelSelect from './components/ModelSelect.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
 import { MAX_ZOOM, MIN_ZOOM, clampZoom, useZoom } from './composables/useZoom'
 import { buildCalcResult } from './utils/localTools'
@@ -68,6 +67,7 @@ import {
 
 const settings = ref<AppSettings>(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)))
 const models = ref<ModelOption[]>([...DEFAULT_MODELS])
+const engineIcons = ref<Record<string, string>>({})
 const externalPlugins = ref<ExternalPluginMeta[]>([])
 const pluginsDir = ref('')
 
@@ -95,7 +95,7 @@ const {
 } = useImageAttachments({ showToast, focusInput })
 const isMultiline = ref(false)
 const showSettings = ref(false)
-const showModelMenu = ref(false)
+const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
 const showSkinMenu = ref(false)
 const pendingSelection = ref('')
 const hasPrevWindow = ref(true)
@@ -127,26 +127,8 @@ const activeModelSlug = computed(() => {
   return modelOverrideByPreset[pid] || activePreset.value?.model || settings.value.defaultModel
 })
 
+const { activeFamily, activeEffort } = useModelFamilies(models, activeModelSlug)
 
-const { activeFamily, activeEffort } = useModelFamilies(
-  models,
-  activeModelSlug
-)
-
-const ENGINE_HEADER_PREFIX: Record<string, string> = {
-  agy: '',
-  'claude-code': 'Claude · ',
-  'claude-api': 'API · ',
-  'gemini-api': 'API · ',
-  codex: 'Codex · ',
-}
-
-const activeModelLabel = computed(() => {
-  const fam = activeFamily.value
-  if (!fam) return activeModelSlug.value.replace(/^(cc|capi|codex|gapi):/, '').split('@')[0]
-  const short = fam.label.replace(/^Gemini 4 /, 'G4 ').replace(/^Claude /, '')
-  return (ENGINE_HEADER_PREFIX[fam.engine] ?? '') + short
-})
 
 const activeSkin = computed(() => {
   return THEME_SKINS.find((s) => s.id === settings.value.theme) || THEME_SKINS[0]
@@ -158,13 +140,10 @@ const lightSkins = computed(() => THEME_SKINS.filter((s) => s.isLight))
 const {
   quotaGroups,
   refreshingQuota,
-  activeQuotaGroup,
-  activeQuotaPercent,
-  quotaTone,
   handleRefreshQuota,
   setQuota,
   quotaAgeMs,
-} = useQuota(activeModelSlug)
+} = useQuota()
 
 const {
   zoomPreviewDirty,
@@ -179,6 +158,13 @@ function handlePreviewTheme(skinId: ThemeSkin) {
   document.documentElement.setAttribute('data-theme', skinId)
   window.pywebview?.api?.preview_theme(skinId)
 }
+
+watch(showSettings, (open) => {
+  if (open) {
+    modelSelectRef.value?.close()
+    showSkinMenu.value = false
+  }
+})
 
 function handleCloseSettings() {
   showSettings.value = false
@@ -229,20 +215,24 @@ const canSend = computed(() =>
   Boolean(inputText.value.trim() || pendingImages.value.length > 0)
 )
 
-const modelDotColor = computed(() =>
-  activeQuotaGroup.value?.status === 'disconnected'
-    ? 'var(--danger)'
-    : quotaTone(activeQuotaPercent.value)
-)
-
-function selectModel(slug: string) {
+function selectModel(slug: string, toastMsg = '已切換模型') {
   const pid = activePreset.value?.id || ''
   modelOverrideByPreset[pid] = slug
-  showModelMenu.value = false
   warmStateByPreset[pid] = 'idle'
   window.pywebview?.api.clear_session(pid)
-  showToast('已切換模型')
-  focusInput()
+  showToast(toastMsg)
+}
+
+function cycleModelEffort() {
+  const fam = activeFamily.value
+  if (!fam || fam.options.length <= 1) {
+    showToast('目前模型無思考程度選項')
+    return
+  }
+  const curIdx = fam.options.findIndex((o) => o.effort === activeEffort.value)
+  const next = fam.options[(curIdx + 1) % fam.options.length]
+  if (!next) return
+  selectModel(next.slug, `${fam.label} · ${effortLabel(next.effort)}`)
 }
 
 async function selectSkin(skinId: ThemeSkin) {
@@ -300,8 +290,10 @@ function scrollToBottom(force = false) {
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
     if (force || nearBottom) {
       el.scrollTop = el.scrollHeight
+      awayFromBottom.value = false
+    } else {
+      handleChatScroll()
     }
-    handleChatScroll()
   })
 }
 
@@ -324,7 +316,7 @@ function focusInput() {
 
 function selectPreset(id: string) {
   settings.value.activePresetId = id
-  showModelMenu.value = false
+  modelSelectRef.value?.close()
   showSkinMenu.value = false
   scrollToBottom(true)
   focusInput()
@@ -552,7 +544,12 @@ async function handleSend(
 async function handleStop() {
   const pid = activePreset.value.id
   if (!streamingByPreset[pid]) return
-  await window.pywebview?.api.stop_generation(pid)
+  try {
+    await window.pywebview?.api.stop_generation(pid)
+  } catch (err) {
+    console.error('stop_generation failed', err)
+  }
+  flushDeltas()
   const list = messagesByPreset[pid] || []
   const last = list[list.length - 1]
   if (last && last.streaming) {
@@ -598,6 +595,22 @@ function speakLatestReply() {
   toggleSpeak(`${latest.msg.id}:shortcut`, latest.primaryText, latest.lang, false)
 }
 
+// Streamed deltas are coalesced (~30 fps) so a long reply re-parses its markdown once
+// per frame instead of once per token.
+const pendingDeltas = new Map<ChatMessage, string>()
+let deltaTimer = 0
+
+function flushDeltas() {
+  if (deltaTimer) {
+    clearTimeout(deltaTimer)
+    deltaTimer = 0
+  }
+  if (!pendingDeltas.size) return
+  for (const [msg, text] of pendingDeltas) msg.content += text
+  pendingDeltas.clear()
+  scrollToBottom()
+}
+
 function handleStreamEvent(payload: StreamEventPayload) {
   if (payload.type === 'quota' && payload.quota) {
     setQuota(payload.quota)
@@ -621,9 +634,13 @@ function handleStreamEvent(payload: StreamEventPayload) {
     : list[list.length - 1]
 
   if (payload.type === 'delta' && target) {
-    target.content += payload.text || ''
-    scrollToBottom()
-  } else if (payload.type === 'done' && target) {
+    pendingDeltas.set(target, (pendingDeltas.get(target) ?? '') + (payload.text || ''))
+    if (!deltaTimer) deltaTimer = window.setTimeout(flushDeltas, 32)
+    return
+  }
+  // Terminal events must see the full text, so drain buffered deltas first.
+  flushDeltas()
+  if (payload.type === 'done' && target) {
     if (payload.text && !target.content) {
       target.content = payload.text
     }
@@ -651,7 +668,13 @@ function handleStreamEvent(payload: StreamEventPayload) {
     target.error = true
     const errText = payload.error || '發生未知錯誤'
     target.content = errText
-    if (/auth|login|credential/i.test(errText)) {
+    // The login banner is about the agy CLI; API-key errors of other engines also
+    // mention "authentication" and must not trigger it.
+    const failedModel =
+      modelOverrideByPreset[pid] ||
+      settings.value.presets.find((p) => p.id === pid)?.model ||
+      settings.value.defaultModel
+    if (engineOfModel(failedModel) === 'agy' && /auth|login|credential/i.test(errText)) {
       needsLogin.value = true
     }
     streamingByPreset[pid] = false
@@ -773,11 +796,16 @@ async function handleSaveSettings(nextSettings: AppSettings) {
   applyTheme()
   applyZoom()
   if (window.pywebview?.api) {
-    const res = await window.pywebview.api.save_settings(nextSettings)
-    hotkeyError.value = res.hotkeyError
-    translateHotkeyError.value = res.translateHotkeyError
-    settings.value.launchAtLogin = res.launchAtLogin
-    showToast(res.hotkeyError || res.translateHotkeyError ? '設定已儲存，部分熱鍵被佔用' : '設定已儲存')
+    try {
+      const res = await window.pywebview.api.save_settings(nextSettings)
+      hotkeyError.value = res.hotkeyError
+      translateHotkeyError.value = res.translateHotkeyError
+      settings.value.launchAtLogin = res.launchAtLogin
+      showToast(res.hotkeyError || res.translateHotkeyError ? '設定已儲存，部分熱鍵被佔用' : '設定已儲存')
+    } catch (err) {
+      console.error('save_settings failed', err)
+      showToast('設定儲存失敗，重新啟動後將還原')
+    }
   }
   focusInput()
 }
@@ -802,6 +830,13 @@ async function toggleWindowMode(mode: Exclude<WindowMode, 'normal'>) {
 async function exitWindowMode() {
   const res = await window.pywebview?.api.set_window_mode?.('normal')
   windowMode.value = res?.mode ?? 'normal'
+}
+
+const RESIZE_EDGES = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const
+
+function startWindowResize(edge: (typeof RESIZE_EDGES)[number]) {
+  showSkinMenu.value = false
+  void window.pywebview?.api?.start_resize?.(edge)
 }
 
 function handleTopbarDblclick(e: MouseEvent) {
@@ -847,7 +882,7 @@ function handleEditMessage(userId: string) {
 
 async function handleHide() {
   stopSpeaking()
-  showModelMenu.value = false
+  modelSelectRef.value?.close()
   showSkinMenu.value = false
   await window.pywebview?.api.hide_window()
 }
@@ -934,8 +969,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (previewImageSrc.value) {
       closeImagePreview()
-    } else if (showModelMenu.value || showSkinMenu.value) {
-      showModelMenu.value = false
+    } else if (showSkinMenu.value) {
       showSkinMenu.value = false
       focusInput()
     } else if (showSettings.value) {
@@ -992,6 +1026,37 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
 
+  // Ctrl + Shift + E -> Cycle thinking effort without opening the model menu
+  if (
+    e.ctrlKey &&
+    e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    e.key.toLowerCase() === 'e' &&
+    !showSettings.value &&
+    !previewImageSrc.value
+  ) {
+    e.preventDefault()
+    cycleModelEffort()
+    return
+  }
+
+  // Ctrl + M -> Toggle model picker
+  if (
+    e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    e.key.toLowerCase() === 'm' &&
+    !showSettings.value &&
+    !previewImageSrc.value
+  ) {
+    e.preventDefault()
+    showSkinMenu.value = false
+    modelSelectRef.value?.toggle()
+    return
+  }
+
   // Ctrl + (+) / (=) / (-) / (0) -> UI Zoom controls
   if (e.ctrlKey && !e.altKey) {
     if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
@@ -1037,7 +1102,6 @@ function handleGlobalWheel(e: WheelEvent) {
 }
 
 function handleWindowClick() {
-  if (showModelMenu.value) showModelMenu.value = false
   if (showSkinMenu.value) showSkinMenu.value = false
 }
 
@@ -1075,14 +1139,19 @@ async function initBridge() {
     if (state.quota && state.quota.length > 0) {
       setQuota(state.quota)
     }
+    if (state.engineIcons && typeof state.engineIcons === 'object') {
+      engineIcons.value = state.engineIcons
+    }
     hotkeyError.value = state.hotkeyError
     translateHotkeyError.value = state.translateHotkeyError
     applyTheme()
     applyZoom()
     resizeTextarea()
     focusInput()
-  } catch {
-    // fallback
+  } catch (err) {
+    // Keep running on the built-in defaults, but say so instead of failing silently.
+    console.error('initBridge failed', err)
+    showToast('無法載入已儲存的設定，暫時使用預設值')
   }
 }
 
@@ -1103,6 +1172,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearTimeout(deltaTimer)
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('wheel', handleGlobalWheel)
   window.removeEventListener('click', handleWindowClick)
@@ -1120,6 +1190,17 @@ onUnmounted(() => {
   >
     <!-- Skin Ambient Glow -->
     <div class="ambient-glow" />
+
+    <!-- Frameless 8-Direction Window Resize Handles -->
+    <template v-if="windowMode === 'normal'">
+      <div
+        v-for="edge in RESIZE_EDGES"
+        :key="edge"
+        class="win-resize-handle"
+        :class="`edge-${edge}`"
+        @mousedown.left.prevent.stop="startWindowResize(edge)"
+      />
+    </template>
 
     <!-- Top Header (Draggable) -->
     <header class="topbar pywebview-drag-region" @dblclick="handleTopbarDblclick">
@@ -1152,41 +1233,20 @@ onUnmounted(() => {
       </div>
 
       <div class="topbar-actions">
-        <!-- Custom Model Picker + Live Quota -->
-        <div class="popover-anchor" @click.stop>
-          <button
-            type="button"
-            class="model-trigger"
-            :class="{ open: showModelMenu }"
-            @click="showModelMenu = !showModelMenu; showSkinMenu = false"
-          >
-            <span class="model-dot" :style="{ background: modelDotColor }" />
-            <span class="model-name">{{ activeModelLabel }}</span>
-            <span v-if="activeEffort" class="model-effort">{{ effortLabel(activeEffort) }}</span>
-            <span
-              v-if="activeQuotaPercent !== null"
-              class="quota-chip"
-              :style="{ color: quotaTone(activeQuotaPercent) }"
-            >
-              {{ activeQuotaPercent }}%
-            </span>
-            <ChevronDown :size="12" class="chev" />
-          </button>
-
-          <transition name="pop">
-            <ModelPicker
-              v-if="showModelMenu"
-              class="model-menu-pop"
-              :models="models"
-              :model-value="activeModelSlug"
-              :quota-groups="quotaGroups"
-              refreshable
-              :refreshing="refreshingQuota"
-              @select="selectModel"
-              @refresh="handleRefreshQuota"
-            />
-          </transition>
-        </div>
+        <!-- Unified Model Selector + Live Quota -->
+        <ModelSelect
+          ref="modelSelectRef"
+          variant="topbar"
+          :model-value="activeModelSlug"
+          :models="models"
+          :quota-groups="quotaGroups"
+          :engine-icons="engineIcons"
+          refreshable
+          :refreshing="refreshingQuota"
+          @update:model-value="selectModel"
+          @refresh="handleRefreshQuota"
+          @open-change="(isOpen) => { if (isOpen) { showSkinMenu = false } else { focusInput() } }"
+        />
 
         <div class="divider-v" />
 
@@ -1230,7 +1290,7 @@ onUnmounted(() => {
             class="icon-btn"
             :class="{ pinned: showSkinMenu }"
             :title="`切換風格主題（目前：${activeSkin.name}）`"
-            @click="showSkinMenu = !showSkinMenu; showModelMenu = false"
+            @click="showSkinMenu = !showSkinMenu; modelSelectRef?.close()"
           >
             <Palette :size="14" />
           </button>
@@ -1551,7 +1611,7 @@ onUnmounted(() => {
           rows="1"
           :placeholder="
             pendingSelection
-              ? '按 1–7 執行上方動作，或直接輸入自訂指令 + Enter…'
+              ? '按數字鍵執行上方動作，或直接輸入自訂指令 + Enter…'
               : `在「${activePreset.name}」提問，輸入 / 開啟快捷網址與擴充工具，或貼上截圖 / JWT / JSON…`
           "
           @input="resizeTextarea"
@@ -1628,6 +1688,8 @@ onUnmounted(() => {
       :settings="settings"
       :models="models"
       :quota-groups="quotaGroups"
+      :engine-icons="engineIcons"
+      :refreshing-quota="refreshingQuota"
       :external-plugins="externalPlugins"
       :plugins-dir="pluginsDir"
       :hotkey-error="hotkeyError"
@@ -1637,6 +1699,7 @@ onUnmounted(() => {
       @preview-theme="handlePreviewTheme"
       @preview-zoom="handlePreviewZoom"
       @reload-plugins="handleReloadPlugins"
+      @refresh-quota="handleRefreshQuota"
     />
   </div>
 </template>
@@ -1659,7 +1722,7 @@ onUnmounted(() => {
   inset: 10px;
   border-radius: 12px;
   border: 2px dashed var(--skin-accent);
-  background: rgba(10, 12, 18, 0.72);
+  background: color-mix(in srgb, var(--bg-root) 80%, transparent);
   backdrop-filter: blur(4px);
   color: var(--text-primary);
   font-size: 15px;
@@ -1684,6 +1747,8 @@ onUnmounted(() => {
 }
 
 .topbar {
+  container-type: inline-size;
+  container-name: topbar;
   position: relative;
   z-index: 15;
   display: flex;
@@ -1703,6 +1768,7 @@ onUnmounted(() => {
   gap: 3px;
   overflow-x: auto;
   scrollbar-width: none;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -1749,6 +1815,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   transition: all 0.14s ease;
+  flex-shrink: 0;
 }
 
 .tab-busy {
@@ -1775,58 +1842,6 @@ onUnmounted(() => {
   position: relative;
 }
 
-.model-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 27px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  box-shadow: var(--specular);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.model-trigger:hover,
-.model-trigger.open {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.model-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--skin-accent);
-}
-
-.fast-bolt {
-  color: var(--skin-accent);
-}
-
-.model-name {
-  max-width: 118px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.quota-chip {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding-left: 2px;
-}
-
-.chev {
-  opacity: 0.6;
-}
-
 .glass-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -1838,20 +1853,6 @@ onUnmounted(() => {
   z-index: 50;
 }
 
-.model-menu-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 50;
-}
-
-.model-effort {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
 .menu-group-label {
   display: flex;
   align-items: center;
@@ -1860,56 +1861,6 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--text-muted);
   padding: 4px 8px 4px;
-}
-
-.menu-group-sep {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 5px 4px;
-}
-
-.spin {
-  animation: spinRing 0.8s linear infinite;
-}
-
-.menu-title {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 4px 8px 6px;
-  letter-spacing: 0.03em;
-}
-
-.menu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.menu-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.menu-item.selected {
-  background: var(--bg-active);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.menu-check {
-  color: var(--skin-accent);
-  flex-shrink: 0;
 }
 
 .skin-menu-grid {
@@ -2049,9 +2000,9 @@ onUnmounted(() => {
   gap: 10px;
   padding: 6px 14px;
   font-size: 12px;
-  background: rgba(245, 166, 35, 0.11);
-  border-bottom: 1px solid rgba(245, 166, 35, 0.25);
-  color: #f5b942;
+  background: color-mix(in srgb, var(--warning) 11%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--warning) 25%, transparent);
+  color: var(--warning);
 }
 
 .banner button {
@@ -2060,9 +2011,11 @@ onUnmounted(() => {
   gap: 5px;
   padding: 2px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(245, 166, 35, 0.4);
-  background: rgba(245, 166, 35, 0.14);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
   color: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -2263,7 +2216,8 @@ onUnmounted(() => {
   border-radius: 999px;
   font-size: 11.5px;
   box-shadow: var(--shadow-popover);
-  z-index: 30;
+  /* above the settings backdrop (60) and teleported popovers (3000) */
+  z-index: 4000;
 }
 
 .fade-enter-active,
@@ -2343,13 +2297,13 @@ onUnmounted(() => {
 }
 
 .slash-icon.tool {
-  background: rgba(52, 211, 153, 0.14);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
   color: var(--success);
 }
 
 .slash-icon.plugin {
-  background: rgba(167, 139, 250, 0.16);
-  color: #a78bfa;
+  background: color-mix(in srgb, var(--skin-accent-2) 16%, transparent);
+  color: var(--skin-accent-2);
 }
 
 .slash-cmd {
@@ -2403,8 +2357,8 @@ onUnmounted(() => {
   font-size: 10.5px;
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(52, 211, 153, 0.15);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--success) 15%, transparent);
   color: var(--success);
   white-space: nowrap;
   flex-shrink: 0;
@@ -2841,6 +2795,114 @@ onUnmounted(() => {
   .sep-copy {
     display: none;
   }
+}
+
+/* Responsive topbar protection down to minimum layout width (520px) */
+@container topbar (max-width: 600px) {
+  .zoom-btn {
+    display: none;
+  }
+
+  .zoom-readout {
+    border-left: none;
+    border-right: none;
+    padding: 0 6px;
+  }
+
+  .topbar-actions :deep(.msel--topbar .msel-name) {
+    max-width: 90px;
+  }
+}
+
+@container topbar (max-width: 535px) {
+  .topbar {
+    gap: 5px;
+    padding: 0 8px;
+  }
+
+  .divider-v {
+    margin: 0 1px;
+  }
+
+  .topbar-actions :deep(.msel--topbar .msel-effort) {
+    display: none;
+  }
+}
+
+/* Frameless 8-Direction Resize Handles */
+.win-resize-handle {
+  position: fixed;
+  z-index: 9500;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.win-resize-handle.edge-n {
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.win-resize-handle.edge-s {
+  bottom: 0;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.win-resize-handle.edge-w {
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.win-resize-handle.edge-e {
+  right: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.win-resize-handle.edge-nw {
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nwse-resize;
+}
+
+.win-resize-handle.edge-ne {
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nesw-resize;
+}
+
+.win-resize-handle.edge-sw {
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nesw-resize;
+}
+
+.win-resize-handle.edge-se {
+  bottom: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 9501;
+  cursor: nwse-resize;
 }
 
 @media (max-width: 360px) {

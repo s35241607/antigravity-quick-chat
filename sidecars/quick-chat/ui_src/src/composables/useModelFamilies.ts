@@ -1,7 +1,7 @@
 import { computed, type Ref } from 'vue'
 import { engineOfModel, type ModelEngine, type ModelOption } from '../types'
 
-const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const EFFORT_LABEL: Record<string, string> = {
   minimal: 'Minimal',
   low: 'Low',
@@ -9,6 +9,7 @@ const EFFORT_LABEL: Record<string, string> = {
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
+  ultra: 'Ultra',
 }
 
 export function effortLabel(effort: string): string {
@@ -25,11 +26,12 @@ export interface ModelFamily {
   key: string
   engine: ModelEngine
   label: string
+  description?: string
   options: EffortOption[]
   defaultEffort: string
 }
 
-const AGY_EFFORT_RE = /^(.*?)\s*\((minimal|low|medium|high|xhigh|max)\)\s*$/i
+const AGY_EFFORT_RE = /^(.*?)\s*\((minimal|low|medium|high|xhigh|max|ultra)\)\s*$/i
 const ENGINE_PREFIX_RE = /^(Claude Code|Claude|API|Codex) · /
 
 // Slugs saved by earlier builds used bare Claude Code aliases.
@@ -37,6 +39,7 @@ const LEGACY_SLUGS: Record<string, string> = {
   'cc:sonnet': 'cc:claude-sonnet-5-5',
   'cc:opus': 'cc:claude-opus-5-5',
   'cc:haiku': 'cc:claude-haiku-5-5',
+  'cc:fable': 'cc:claude-fable-5-2',
 }
 
 export function normalizeSlug(slug: string): string {
@@ -77,6 +80,7 @@ export function useModelFamilies(models: Ref<ModelOption[]>, activeModelSlug: Re
           key: m.slug,
           engine,
           label: m.label.replace(ENGINE_PREFIX_RE, ''),
+          description: m.description,
           options: efforts.map((e) => ({ effort: e, slug: e ? `${m.slug}@${e}` : m.slug })),
           defaultEffort: m.defaultEffort || efforts[0] || '',
         })

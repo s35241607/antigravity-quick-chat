@@ -13,6 +13,8 @@
 }
 
 .qc-settings .modal-card {
+  container-type: inline-size;
+  container-name: settingsmodal;
   width: 100%;
   max-width: 720px;
   height: 540px;
@@ -102,6 +104,8 @@
   border-radius: 999px;
   background: var(--bg-elevated);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Right Content Pane */
@@ -295,6 +299,7 @@
   background: var(--skin-accent-soft);
   color: var(--skin-accent);
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .qc-settings .act-idx {
@@ -321,11 +326,33 @@
 
 .qc-settings .two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 
+@container settingsmodal (max-width: 560px) {
+  .qc-settings .nav-rail {
+    width: 130px;
+    padding: 12px 8px;
+  }
+
+  .qc-settings .pane-header {
+    padding: 11px 12px 9px;
+  }
+
+  .qc-settings .pane-body {
+    padding: 12px 12px 14px;
+  }
+}
+
+@container settingsmodal (max-width: 500px) {
+  .qc-settings .two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .qc-settings .field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -494,6 +521,7 @@
   font-size: 11px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .preview-open-btn:hover {
@@ -806,11 +834,13 @@
   gap: 5px;
   padding: 5px 10px;
   border-radius: 7px;
-  border: 1px solid rgba(248, 113, 113, 0.35);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 11.5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .empty-editor {
@@ -852,6 +882,8 @@
   color: var(--text-secondary);
   font-size: 11px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .zoom-slider-row {
@@ -1142,7 +1174,7 @@
 }
 
 .qc-settings .ext-row.hasError {
-  border-color: rgba(248, 113, 113, 0.45);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
 .qc-settings .ext-row-left {
@@ -1215,6 +1247,8 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .zoom-preset-btn.active {
@@ -1256,6 +1290,8 @@
   border-radius: 999px;
   background: var(--bg-elevated);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .skin-grid {
@@ -1334,12 +1370,14 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
-  transition: transform 0.16s ease;
+  /* themed: a white thumb vanishes on the light skins' off-state track */
+  background: var(--text-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
 }
 
 .qc-settings .switch.on .switch-thumb {
   transform: translateX(14px);
+  background: var(--skin-accent-fg);
 }
 
 .qc-settings .api-box {
@@ -1395,6 +1433,8 @@
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qc-settings .btn-secondary {

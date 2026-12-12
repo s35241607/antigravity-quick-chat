@@ -1,9 +1,8 @@
-import { computed, ref, type Ref } from 'vue'
-import { engineOfModel, type QuotaGroup } from '../types'
-import { formatResetTime, headlinePercent, quotaFor, quotaTone } from '../utils/quota'
+import { ref } from 'vue'
+import type { QuotaGroup } from '../types'
 
-/** Quota of every engine, plus the group that applies to the active model. */
-export function useQuota(activeModelSlug: Ref<string>) {
+/** Quota of every engine; ModelSelect picks the group that applies to its model. */
+export function useQuota() {
   const quotaGroups = ref<QuotaGroup[]>([])
   const refreshingQuota = ref(false)
   let lastFetchAt = 0
@@ -18,17 +17,14 @@ export function useQuota(activeModelSlug: Ref<string>) {
     return Date.now() - lastFetchAt
   }
 
-  const activeQuotaGroup = computed<QuotaGroup | null>(() =>
-    quotaFor(quotaGroups.value, engineOfModel(activeModelSlug.value), activeModelSlug.value)
-  )
-  const activeQuotaPercent = computed<number | null>(() => headlinePercent(activeQuotaGroup.value))
-
   async function handleRefreshQuota() {
     if (!window.pywebview?.api?.refresh_quota || refreshingQuota.value) return
     refreshingQuota.value = true
     try {
       const groups = await window.pywebview.api.refresh_quota()
       if (groups && groups.length) setQuota(groups)
+    } catch (err) {
+      console.error('refresh_quota failed', err)
     } finally {
       refreshingQuota.value = false
     }
@@ -37,10 +33,6 @@ export function useQuota(activeModelSlug: Ref<string>) {
   return {
     quotaGroups,
     refreshingQuota,
-    activeQuotaGroup,
-    activeQuotaPercent,
-    quotaTone,
-    formatResetTime,
     handleRefreshQuota,
     setQuota,
     quotaAgeMs,

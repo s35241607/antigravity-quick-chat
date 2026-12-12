@@ -162,6 +162,27 @@ function handleMarkdownClick(event: MouseEvent) {
 <template>
   <div class="msg-block" :class="message.role">
     <template v-if="message.role === 'user'">
+      <div v-if="message.content" class="user-actions">
+        <button
+          v-if="canEdit"
+          type="button"
+          class="act-btn ghost icon-only"
+          title="編輯並重送"
+          @click="emit('edit', message.id)"
+        >
+          <Pencil :size="12" />
+        </button>
+        <button
+          type="button"
+          class="act-btn ghost icon-only"
+          :class="{ copied: copiedKey === 'user' }"
+          :title="copiedKey === 'user' ? '已複製' : '複製這則訊息'"
+          @click="triggerCopy('user', message.content)"
+        >
+          <Check v-if="copiedKey === 'user'" :size="12" />
+          <Copy v-else :size="12" />
+        </button>
+      </div>
       <div class="user-pill">
         <div v-if="message.actionLabel" class="user-action-tag">{{ message.actionLabel }}</div>
         <div v-if="message.images && message.images.length" class="user-images">
@@ -198,29 +219,6 @@ function handleMarkdownClick(event: MouseEvent) {
           <ChevronUp v-if="userExpanded" :size="12" />
           <ChevronDown v-else :size="12" />
           <span>{{ userExpanded ? '收起' : '展開全文' }}</span>
-        </button>
-      </div>
-      <div v-if="message.content" class="user-actions">
-        <button
-          v-if="canEdit"
-          type="button"
-          class="act-btn ghost"
-          title="放回輸入框修改後重送"
-          @click="emit('edit', message.id)"
-        >
-          <Pencil :size="12" />
-          <span>編輯</span>
-        </button>
-        <button
-          type="button"
-          class="act-btn ghost"
-          :class="{ copied: copiedKey === 'user' }"
-          title="複製這則訊息"
-          @click="triggerCopy('user', message.content)"
-        >
-          <Check v-if="copiedKey === 'user'" :size="12" />
-          <Copy v-else :size="12" />
-          <span>{{ copiedKey === 'user' ? '已複製' : '複製' }}</span>
         </button>
       </div>
     </template>
@@ -502,12 +500,27 @@ function handleMarkdownClick(event: MouseEvent) {
 <style scoped>
 .msg-block {
   width: 100%;
-  margin-bottom: 14px;
+  margin-bottom: 22px;
   animation: fadeSlide 0.16s ease-out;
   /* pywebview (text_select=False) puts user-select: none on <body>; every
      message is copyable text, only its buttons and header labels are not. */
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* Tighter link between a user message and its own reply (same Q&A turn),
+   clearer 22px breathing room between distinct Q&A turns. */
+.msg-block.user {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.msg-block:last-child {
+  margin-bottom: 6px;
 }
 
 .msg-block button,
@@ -529,13 +542,8 @@ function handleMarkdownClick(event: MouseEvent) {
   }
 }
 
-.msg-block.user {
-  display: flex;
-  justify-content: flex-end;
-}
-
 .user-pill {
-  max-width: 82%;
+  max-width: min(82%, calc(100% - 58px));
   background: var(--bg-user-bubble);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--specular);
@@ -553,6 +561,8 @@ function handleMarkdownClick(event: MouseEvent) {
   color: var(--skin-accent);
   font-size: 10.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .user-text {
@@ -591,15 +601,12 @@ function handleMarkdownClick(event: MouseEvent) {
   text-decoration: underline;
 }
 
-.msg-block.user {
-  flex-direction: column;
-  align-items: flex-end;
-}
-
 .user-actions {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  margin-top: 3px;
+  padding-bottom: 2px;
+  flex-shrink: 0;
   opacity: 0;
   transition: opacity 0.14s ease;
 }
@@ -843,6 +850,8 @@ function handleMarkdownClick(event: MouseEvent) {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .alt-text {
@@ -876,7 +885,7 @@ function handleMarkdownClick(event: MouseEvent) {
   padding: 9px 11px;
   border-radius: 8px;
   background: var(--danger-soft);
-  border: 1px solid rgba(255, 99, 99, 0.35);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
   color: var(--danger);
   font-size: 12.5px;
   white-space: pre-wrap;

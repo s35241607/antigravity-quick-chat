@@ -35,14 +35,6 @@ _PREFIXES = {
     "gapi:": ENGINE_GEMINI_API,
 }
 
-ENGINE_LABELS = {
-    ENGINE_AGY: "Antigravity",
-    ENGINE_CLAUDE_CODE: "Claude",
-    ENGINE_CLAUDE_API: "Claude API",
-    ENGINE_CODEX: "Codex",
-    ENGINE_GEMINI_API: "Gemini API",
-}
-
 # Quick chat favours latency: non-agy models default to low effort; the model
 # picker can append "@<effort>" to a slug (e.g. "cc:opus@high").
 QUICK_EFFORT = "low"
@@ -100,9 +92,9 @@ def find_claude_executable() -> str | None:
 _APPX_REPO = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
 
 
-def _codex_app_roots() -> list[str]:
-    """Install folders of the Codex Store app, newest version first. WindowsApps
-    can't be listed by normal processes, but the AppX repository in HKCU can."""
+def _appx_package_roots(prefix: str) -> list[str]:
+    """Install folders of a Store app matching `prefix`, newest version first.
+    WindowsApps can't be listed by normal processes, but the AppX repository in HKCU can."""
     roots: list[tuple[tuple[int, ...], str]] = []
     try:
         import winreg
@@ -115,18 +107,110 @@ def _codex_app_roots() -> list[str]:
                 except OSError:
                     break
                 i += 1
-                if not name.startswith("OpenAI.Codex_"):
+                if not name.startswith(prefix):
                     continue
                 try:
                     with winreg.OpenKey(repo, name) as pkg:
                         root = str(winreg.QueryValueEx(pkg, "PackageRootFolder")[0])
                 except OSError:
                     continue
-                ver = tuple(int(x) for x in name.split("_")[1].split(".") if x.isdigit())
+                parts = name.split("_")
+                ver = tuple(int(x) for x in (parts[1].split(".") if len(parts) > 1 else []) if x.isdigit())
                 roots.append((ver, root))
     except Exception:
         pass
     return [root for _ver, root in sorted(roots, reverse=True)]
+
+
+def _codex_app_roots() -> list[str]:
+    return _appx_package_roots("OpenAI.Codex_")
+
+
+_engine_icons_cache: dict[str, str] | None = None
+
+
+def _encode_icon_data_url(path: Path, size: int = 32) -> str | None:
+    try:
+        import base64
+        import io
+        from PIL import Image
+
+        with Image.open(path) as img:
+            rgba = img.convert("RGBA")
+            if rgba.size != (size, size):
+                rgba = rgba.resize((size, size), Image.LANCZOS)
+            buf = io.BytesIO()
+            rgba.save(buf, format="PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _find_first_existing(candidates: list[Path]) -> Path | None:
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def engine_icons() -> dict[str, str]:
+    """Read official installed Windows application icons for Antigravity, Claude, and Codex
+    and return them as compact 32x32 PNG data URLs keyed by tab id ('agy', 'claude', 'codex')."""
+    global _engine_icons_cache
+    if _engine_icons_cache is not None:
+        return dict(_engine_icons_cache)
+
+    out: dict[str, str] = {}
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+
+    # 1. Antigravity installed icon
+    agy_candidates = [
+        local_app / "Programs" / "Antigravity" / "resources" / "app.asar.unpacked" / "icon.ico",
+        local_app / "Programs" / "Antigravity" / "resources" / "app" / "resources" / "win32" / "code.ico",
+    ]
+    agy_icon = _find_first_existing(agy_candidates)
+    if agy_icon:
+        url = _encode_icon_data_url(agy_icon)
+        if url:
+            out["agy"] = url
+
+    # 2. Claude Desktop installed Store app icon
+    claude_candidates: list[Path] = []
+    for root in _appx_package_roots("Claude_"):
+        assets = Path(root) / "Assets"
+        for name in (
+            "Square44x44Logo.targetsize-256_altform-unplated.png",
+            "Square44x44Logo.targetsize-48_altform-unplated.png",
+            "Square44x44Logo.targetsize-44_altform-unplated.png",
+            "Square44x44Logo.targetsize-32_altform-unplated.png",
+            "Square44x44Logo.scale-200.png",
+        ):
+            claude_candidates.append(assets / name)
+    claude_icon = _find_first_existing(claude_candidates)
+    if claude_icon:
+        url = _encode_icon_data_url(claude_icon)
+        if url:
+            out["claude"] = url
+
+    # 3. Codex Desktop installed Store app icon
+    codex_candidates: list[Path] = []
+    for root in _appx_package_roots("OpenAI.Codex_"):
+        assets = Path(root) / "Assets"
+        for name in (
+            "icon.png",
+            "Square44x44Logo.targetsize-256_altform-unplated.png",
+            "Square44x44Logo.targetsize-48_altform-unplated.png",
+            "Square44x44Logo.scale-200.png",
+        ):
+            codex_candidates.append(assets / name)
+    codex_icon = _find_first_existing(codex_candidates)
+    if codex_icon:
+        url = _encode_icon_data_url(codex_icon)
+        if url:
+            out["codex"] = url
+
+    _engine_icons_cache = out
+    return dict(out)
 
 
 def find_codex_executable() -> str | None:
@@ -142,14 +226,6 @@ def find_codex_executable() -> str | None:
     return shutil.which("codex")
 
 
-def anthropic_sdk_available() -> bool:
-    try:
-        import anthropic  # noqa: F401
-    except Exception:
-        return False
-    return True
-
-
 # --------------------------------------------------------------------------- #
 # Model lists
 # --------------------------------------------------------------------------- #
@@ -158,48 +234,182 @@ def anthropic_sdk_available() -> bool:
 # "haiku" -> Haiku 4.5 on some CLI builds).
 CLAUDE_CODE_MODELS = [
     ("claude-opus-5-5", "Opus 5.5"),
+    ("claude-fable-5-2", "Fable 5.2"),
     ("claude-sonnet-5-5", "Sonnet 5.5"),
     ("claude-haiku-5-5", "Haiku 5.5"),
-    ("claude-fable-5-2", "Fable 5.2"),
 ]
 # Slugs saved by earlier builds ("cc:sonnet") map onto the versioned ids.
 CLAUDE_CODE_LEGACY_ALIASES = {
     "sonnet": "claude-sonnet-5-5",
     "opus": "claude-opus-5-5",
     "haiku": "claude-haiku-5-5",
+    "fable": "claude-fable-5-2",
 }
+
+_claude_code_models_cache: tuple[str, list[dict[str, Any]]] | None = None
+
+
+def _claude_code_models(exe: str) -> list[dict[str, Any]]:
+    """Query the installed Claude Code CLI via stream-json `initialize` for its exact
+    curated models, display names, descriptions, and supported effort levels."""
+    global _claude_code_models_cache
+    if _claude_code_models_cache and _claude_code_models_cache[0] == exe:
+        return _claude_code_models_cache[1]
+
+    discovered: list[dict[str, Any]] = []
+    proc: subprocess.Popen[str] | None = None
+    try:
+        proc = subprocess.Popen(
+            [
+                exe,
+                "-p",
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
+                "--verbose",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--settings", json.dumps({"disableAllHooks": True}),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_no_window_kwargs(),
+        )
+        assert proc.stdin and proc.stdout
+        req = json.dumps({
+            "type": "control_request",
+            "request_id": "init-models",
+            "request": {"subtype": "initialize"},
+        })
+        proc.stdin.write(req + "\n")
+        proc.stdin.flush()
+
+        raw_models: list[dict[str, Any]] = []
+        done = threading.Event()
+
+        def _read() -> None:
+            try:
+                for line in proc.stdout or []:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("type") == "control_response":
+                        resp = (obj.get("response") or {}).get("response") or {}
+                        items = resp.get("models")
+                        if isinstance(items, list):
+                            raw_models.extend(m for m in items if isinstance(m, dict))
+                        break
+            finally:
+                done.set()
+
+        threading.Thread(target=_read, daemon=True, name="ClaudeModelsProbe").start()
+        done.wait(timeout=8.0)
+
+        seen: set[str] = set()
+        for m in raw_models:
+            val = str(m.get("value") or "").strip()
+            if not val or val == "default" or m.get("overflow"):
+                continue
+            model_id = str(m.get("resolvedModel") or val).strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            display = str(m.get("displayName") or model_id).strip()
+            desc = str(m.get("description") or "").strip()
+            supports_effort = bool(m.get("supportsEffort"))
+            raw_levels = m.get("supportedEffortLevels") or []
+            efforts = [str(e).strip().lower() for e in raw_levels if str(e).strip()] if supports_effort else []
+            entry: dict[str, Any] = {
+                "slug": f"cc:{model_id}",
+                "label": f"Claude · {display}",
+                "engine": ENGINE_CLAUDE_CODE,
+                "description": desc,
+            }
+            if efforts:
+                entry["efforts"] = efforts
+                entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
+            discovered.append(entry)
+    except Exception:
+        discovered = []
+    finally:
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    if discovered:
+        _claude_code_models_cache = (exe, discovered)
+        return discovered
+
+    return [
+        {
+            "slug": f"cc:{alias}",
+            "label": f"Claude · {name}",
+            "engine": ENGINE_CLAUDE_CODE,
+            "efforts": list(CLAUDE_EFFORTS),
+            "defaultEffort": QUICK_EFFORT,
+        }
+        for alias, name in CLAUDE_CODE_MODELS
+    ]
+
 
 CLAUDE_API_MODELS = [
     ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-fable-5-2", "Claude Fable 5.2"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
     ("claude-haiku-5-5", "Claude Haiku 5.5"),
-    ("claude-fable-5-2", "Claude Fable 5.2"),
 ]
 
 # Models that accept the server-side refusal fallback (fallbacks: "default").
 CLAUDE_API_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"}
 
 
-def _codex_models() -> list[tuple[str, str, list[str]]]:
+def _codex_models() -> list[dict[str, Any]]:
     cache = Path.home() / ".codex" / "models_cache.json"
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
         items = data.get("models", data) if isinstance(data, dict) else data
-        out = []
+        out: list[dict[str, Any]] = []
         for m in items:
             if not (isinstance(m, dict) and m.get("slug") and m.get("visibility") == "list"):
                 continue
             efforts = [
-                str(e.get("effort"))
+                str(e.get("effort")).strip().lower()
                 for e in (m.get("supported_reasoning_levels") or [])
                 if isinstance(e, dict) and e.get("effort")
             ]
-            out.append((str(m["slug"]), str(m.get("display_name") or m["slug"]), efforts or ["low", "medium", "high"]))
+            default_eff = str(m.get("default_reasoning_level") or "").strip().lower()
+            entry: dict[str, Any] = {
+                "slug": f"codex:{m['slug']}",
+                "label": f"Codex · {m.get('display_name') or m['slug']}",
+                "engine": ENGINE_CODEX,
+                "description": str(m.get("description") or "").strip(),
+            }
+            if efforts:
+                entry["efforts"] = efforts
+                entry["defaultEffort"] = (
+                    QUICK_EFFORT if QUICK_EFFORT in efforts else (default_eff if default_eff in efforts else efforts[0])
+                )
+            out.append(entry)
         if out:
             return out
     except Exception:
         pass
-    return [("gpt-6-luna", "GPT-6-Luna", ["low", "medium", "high", "xhigh"])]
+    return [{
+        "slug": "codex:gpt-6-luna",
+        "label": "Codex · GPT-6-Luna",
+        "engine": ENGINE_CODEX,
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": QUICK_EFFORT,
+    }]
 
 
 # Shown before a key is set; with a key the live model list replaces it.
@@ -247,30 +457,35 @@ def gemini_api_models(api_key: str) -> list[tuple[str, str]]:
     return _gemini_models_cache[key]
 
 
-def extra_models(gemini_api_key: str = "") -> list[dict[str, str]]:
+def extra_models(gemini_api_key: str = "") -> list[dict[str, Any]]:
     """Model entries for the non-agy engines that are usable on this machine."""
     models: list[dict[str, Any]] = []
-    if find_claude_executable():
-        models += [
-            {"slug": f"cc:{alias}", "label": f"Claude · {name}", "engine": ENGINE_CLAUDE_CODE,
-             "efforts": CLAUDE_EFFORTS, "defaultEffort": QUICK_EFFORT}
-            for alias, name in CLAUDE_CODE_MODELS
-        ]
+    cc_efforts_by_id: dict[str, list[str]] = {}
+    claude_exe = find_claude_executable()
+    if claude_exe:
+        cc_models = _claude_code_models(claude_exe)
+        models += cc_models
+        for m in cc_models:
+            mid = str(m.get("slug") or "").removeprefix("cc:")
+            if mid:
+                cc_efforts_by_id[mid] = list(m.get("efforts") or [])
     if find_codex_executable():
-        models += [
-            {"slug": f"codex:{slug}", "label": f"Codex · {name}", "engine": ENGINE_CODEX,
-             "efforts": efforts, "defaultEffort": QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]}
-            for slug, name, efforts in _codex_models()
-        ]
+        models += _codex_models()
     models += [
         {"slug": f"gapi:{mid}", "label": f"API · {name}", "engine": ENGINE_GEMINI_API}
         for mid, name in gemini_api_models(gemini_api_key)
     ]
-    models += [
-        {"slug": f"capi:{mid}", "label": f"API · {name}", "engine": ENGINE_CLAUDE_API,
-         "efforts": CLAUDE_EFFORTS, "defaultEffort": QUICK_EFFORT}
-        for mid, name in CLAUDE_API_MODELS
-    ]
+    for mid, name in CLAUDE_API_MODELS:
+        efforts = cc_efforts_by_id.get(mid, list(CLAUDE_EFFORTS))
+        entry: dict[str, Any] = {
+            "slug": f"capi:{mid}",
+            "label": f"API · {name}",
+            "engine": ENGINE_CLAUDE_API,
+        }
+        if efforts:
+            entry["efforts"] = efforts
+            entry["defaultEffort"] = QUICK_EFFORT if QUICK_EFFORT in efforts else efforts[0]
+        models.append(entry)
     return models
 
 
@@ -286,6 +501,11 @@ QUICK_SYSTEM_PROMPT = (
 
 
 def claude_code_command(exe: str, alias: str, effort: str = QUICK_EFFORT) -> list[str]:
+    # The slug comes from settings / the UI; when `exe` is npm's .cmd shim the command
+    # line passes through cmd.exe, where & | > in an argument would be executed.
+    for value in (alias, effort):
+        if not re.fullmatch(r"[\w.\-\[\]]+", value or ""):
+            raise ValueError(f"不支援的模型或 effort 名稱：{value!r}")
     return [
         exe,
         "-p",

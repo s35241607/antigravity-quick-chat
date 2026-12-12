@@ -10,6 +10,8 @@ export interface SettingsContext {
   draft: Ref<AppSettings>
   models: ComputedRef<ModelOption[]>
   quotaGroups: ComputedRef<QuotaGroup[]>
+  engineIcons: ComputedRef<Record<string, string>>
+  refreshingQuota: ComputedRef<boolean>
   externalPlugins: ComputedRef<ExternalPluginMeta[]>
   pluginsDir: ComputedRef<string>
   hotkeyError: ComputedRef<string | null>
@@ -21,6 +23,7 @@ export interface SettingsContext {
   previewTheme: (skin: ThemeSkin) => void
   previewZoom: (zoom: number, scaleWindow: boolean) => void
   reloadPlugins: () => void
+  refreshQuota: () => void
 }
 
 const SETTINGS_CONTEXT: InjectionKey<SettingsContext> = Symbol('settings-context')

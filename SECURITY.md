@@ -14,7 +14,7 @@
 
 3. **Markdown XSS Hardening**
    - Raw HTML blocks and inline HTML returned inside LLM responses are escaped (`html` and `image` renderers hardened in `src/utils/markdown.ts`), preventing untrusted translated text from executing JavaScript inside the WebView2 bridge.
-   - Only `http:`, `https:`, and `mailto:` links are permitted.
+   - Only `http:` and `https:` links are permitted, and link labels are rendered through the same escaping renderer.
 
 4. **API Key Handling (Optional Fast Mode)**
    - By default, no API key is required (uses your signed-in Antigravity CLI quota).

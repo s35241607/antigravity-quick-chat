@@ -1,5 +1,7 @@
 import { Marked } from 'marked'
-import hljs from 'highlight.js'
+// The "common" build (~37 languages) keeps the single-file bundle ~half the size of
+// the full 190-language import and makes highlightAuto far cheaper while streaming.
+import hljs from 'highlight.js/lib/common'
 
 function escapeHtml(str: string): string {
   return str
@@ -17,6 +19,28 @@ const SVG_ATTRS =
 export const COPY_ICON = `<svg ${SVG_ATTRS}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`
 export const CHECK_ICON = `<svg ${SVG_ATTRS}><path d="M20 6 9 17l-5-5"/></svg>`
 
+// A streaming reply re-renders its whole markdown every frame; caching by content means
+// only the block still being written is re-highlighted.
+const highlightCache = new Map<string, string>()
+
+function highlight(text: string, language: string): string {
+  const key = `${language}\0${text}`
+  const hit = highlightCache.get(key)
+  if (hit !== undefined) return hit
+  let html: string
+  try {
+    html =
+      language && hljs.getLanguage(language)
+        ? hljs.highlight(text, { language }).value
+        : hljs.highlightAuto(text).value
+  } catch {
+    html = escapeHtml(text)
+  }
+  if (highlightCache.size >= 200) highlightCache.clear()
+  highlightCache.set(key, html)
+  return html
+}
+
 const marked = new Marked({
   gfm: true,
   breaks: true,
@@ -33,20 +57,7 @@ marked.use({
     },
     code({ text, lang }: { text: string; lang?: string }) {
       const language = (lang || '').trim().split(/\s+/)[0]
-      let highlighted = ''
-      if (language && hljs.getLanguage(language)) {
-        try {
-          highlighted = hljs.highlight(text, { language }).value
-        } catch {
-          highlighted = escapeHtml(text)
-        }
-      } else {
-        try {
-          highlighted = hljs.highlightAuto(text).value
-        } catch {
-          highlighted = escapeHtml(text)
-        }
-      }
+      const highlighted = highlight(text, language)
       const displayLang = escapeHtml(language || 'text')
       const encodedRaw = encodeURIComponent(text)
       return `
@@ -59,10 +70,15 @@ marked.use({
         </div>
       `
     },
-    link({ href, title, text }: { href: string; title?: string | null; text: string }) {
-      const safeHref = /^(https?:|mailto:)/i.test(href) ? escapeHtml(href) : '#'
+    // `tokens` are rendered through this same hardened renderer; the raw `text` field is
+    // unescaped markdown source and must never be interpolated (XSS via link labels).
+    link(
+      this: { parser: { parseInline(tokens: unknown[]): string } },
+      { href, title, tokens }: { href: string; title?: string | null; tokens: unknown[] }
+    ) {
+      const safeHref = /^https?:/i.test(href) ? escapeHtml(href) : '#'
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-      return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`
+      return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer"${titleAttr}>${this.parser.parseInline(tokens)}</a>`
     },
   },
 })

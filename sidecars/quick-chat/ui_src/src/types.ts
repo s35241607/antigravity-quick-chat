@@ -334,13 +334,13 @@ export interface ChatMessage {
 /** Which backend runs a model; picked by the slug prefix (cc: / capi: / codex:). */
 export type ModelEngine = 'agy' | 'claude-code' | 'claude-api' | 'codex' | 'gemini-api'
 
-export const MODEL_ENGINES: { id: ModelEngine; label: string; note: string }[] = [
-  { id: 'agy', label: 'Antigravity', note: 'Antigravity 額度' },
-  { id: 'claude-code', label: 'Claude', note: 'Claude 訂閱額度' },
-  { id: 'claude-api', label: 'Claude API', note: '按用量計費' },
-  { id: 'codex', label: 'Codex', note: 'ChatGPT 方案額度' },
-  { id: 'gemini-api', label: 'Gemini API', note: '按用量計費' },
-]
+export const ENGINE_LABELS: Record<ModelEngine, string> = {
+  agy: 'Antigravity',
+  'claude-code': 'Claude',
+  'claude-api': 'Claude API',
+  codex: 'Codex',
+  'gemini-api': 'Gemini API',
+}
 
 export function engineOfModel(slug: string): ModelEngine {
   if (slug.startsWith('cc:')) return 'claude-code'
@@ -354,6 +354,7 @@ export interface ModelOption {
   slug: string
   label: string
   engine?: ModelEngine
+  description?: string
   /** Thinking-effort levels selectable as "<slug>@<effort>" (non-Antigravity engines). */
   efforts?: string[]
   defaultEffort?: string
@@ -415,6 +416,7 @@ export interface PyWebViewApi {
     settings: AppSettings
     models: ModelOption[]
     quota: QuotaGroup[]
+    engineIcons?: Record<string, string>
     externalPlugins: ExternalPluginMeta[]
     pluginsDir: string
     hotkeyActive: boolean
@@ -450,6 +452,7 @@ export interface PyWebViewApi {
   refresh_quota: () => Promise<QuotaGroup[]>
   toggle_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
   set_window_mode: (mode: WindowMode) => Promise<{ mode: WindowMode }>
+  start_resize?: (edge: string) => Promise<void>
   hide_window: () => Promise<void>
   set_file_dialog_open: (open: boolean) => Promise<void>
   toggle_always_on_top: (value: boolean) => Promise<void>

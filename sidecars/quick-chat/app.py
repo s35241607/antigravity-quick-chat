@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import logging.handlers
 import os
 import re
 import subprocess
@@ -9,7 +10,6 @@ import sys
 import threading
 import time
 import urllib.parse
-import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from agy_bridge import (
     update_agy_async,
     find_agy_executable,
 )
-from engines import ENGINE_AGY, ENGINE_GEMINI_API, engine_of, engine_quotas, extra_models
+from engines import ENGINE_AGY, ENGINE_GEMINI_API, engine_icons, engine_of, engine_quotas, extra_models
 from hotkey import (
     MultiHotkeyManager,
     ShowSignalListener,
@@ -35,7 +35,6 @@ from hotkey import (
     capture_selected_text,
     collapse_selection_to_end,
     copy_to_clipboard,
-    detect_focused_text_state,
     probe_focused_text,
     force_foreground,
     describe_window,
@@ -56,6 +55,7 @@ from hotkey import (
     signal_existing_instance,
     get_window_monitor_rects,
     get_window_rect,
+    interactive_resize_window,
     set_window_rect,
 )
 from plugin_loader import PluginManager
@@ -70,17 +70,27 @@ from storage import (
 )
 from tts_engine import synthesize_data_url
 
+# Rotating: the log records every show / hide / blur and used to grow without bound.
 logging.basicConfig(
-    filename=str(get_data_dir() / "quick-chat.log"),
+    handlers=[
+        logging.handlers.RotatingFileHandler(
+            str(get_data_dir() / "quick-chat.log"),
+            maxBytes=1_000_000,
+            backupCount=2,
+            encoding="utf-8",
+        )
+    ],
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    encoding="utf-8",
 )
 log = logging.getLogger("quick-chat")
 
 WINDOW_TITLE = "Antigravity Quick Chat"
 WINDOW_WIDTH = 740
 WINDOW_HEIGHT = 600
+# Minimum unscaled layout CSS dimensions so topbar, ModelPicker, and Settings never break.
+MIN_LAYOUT_WIDTH = 520
+MIN_LAYOUT_HEIGHT = 380
 APP_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = APP_DIR / "assets"
 APP_ICO_PATH = ASSETS_DIR / "app.ico"
@@ -195,6 +205,9 @@ class JsApi:
     def toggle_window_mode(self, mode: str) -> dict[str, Any]:
         return self._app.toggle_window_mode(mode)
 
+    def start_resize(self, edge: str) -> None:
+        self._app.start_resize(edge)
+
 
 class QuickChatApp:
     def __init__(self, show_on_start: bool = False) -> None:
@@ -212,6 +225,7 @@ class QuickChatApp:
         # The frameless window has no native maximize, so geometry is managed here.
         self._window_mode = "normal"
         self._restore_rect: tuple[int, int, int, int] | None = None
+        self._is_resizing: bool = False
         self._last_shown_at: float = 0.0
         self._suppress_blur_until: float = 0.0
         self._prev_hwnd: int = 0
@@ -227,14 +241,11 @@ class QuickChatApp:
         self._model_overrides: dict[str, str] = {}
         self._lock = threading.Lock()
         self._toggle_lock = threading.Lock()
+        self._selection_lock = threading.Lock()
         # monotonic deadline while a native file picker is open (0 = none)
         self._file_dialog_until: float = 0.0
 
-        self.bridge = AgyBridge(
-            emit_event=self._emit_to_js,
-            idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
-            auto_clean=bool(self.settings.get("autoCleanConversations", True)),
-        )
+        self.bridge = AgyBridge(emit_event=self._emit_to_js)
         self.bridge.configure(
             idle_reclaim_minutes=int(self.settings.get("idleReclaimMinutes", 30)),
             auto_clean=bool(self.settings.get("autoCleanConversations", True)),
@@ -303,6 +314,7 @@ class QuickChatApp:
             "settings": self.settings,
             "models": self.models,
             "quota": self.quota,
+            "engineIcons": engine_icons(),
             "externalPlugins": self.external_plugins,
             "pluginsDir": str(get_plugins_dir()),
             "hotkeyActive": toggle_ok,
@@ -350,13 +362,26 @@ class QuickChatApp:
     def _suppress_blur(self, seconds: float = 2.0) -> None:
         self._suppress_blur_until = max(self._suppress_blur_until, time.monotonic() + seconds)
 
+    def _get_min_window_size(self, zoom_pct: int | None = None) -> tuple[int, int]:
+        """Zoom-aware minimum logical window size so the layout never drops below
+        MIN_LAYOUT_WIDTH x MIN_LAYOUT_HEIGHT CSS pixels at any zoom level."""
+        z = clamp_ui_zoom(self.settings.get("uiZoom", 100) if zoom_pct is None else zoom_pct)
+        factor = z / 100.0
+        return (
+            max(440, int(round(MIN_LAYOUT_WIDTH * factor))),
+            max(340, int(round(MIN_LAYOUT_HEIGHT * factor))),
+        )
+
     def _get_target_window_size(self, zoom_pct: int, scale_with_zoom: bool) -> tuple[int, int]:
+        base_w = int(self.settings.get("windowWidth") or 0) or WINDOW_WIDTH
+        base_h = int(self.settings.get("windowHeight") or 0) or WINDOW_HEIGHT
+        min_w, min_h = self._get_min_window_size(zoom_pct)
         if not scale_with_zoom:
-            return WINDOW_WIDTH, WINDOW_HEIGHT
+            return max(min_w, base_w), max(min_h, base_h)
         factor = clamp_ui_zoom(zoom_pct) / 100.0
         return (
-            max(500, int(round(WINDOW_WIDTH * factor))),
-            max(420, int(round(WINDOW_HEIGHT * factor))),
+            max(min_w, int(round(base_w * factor))),
+            max(min_h, int(round(base_h * factor))),
         )
 
     def _apply_window_zoom(
@@ -374,8 +399,49 @@ class QuickChatApp:
         if self._window_mode != "normal":
             return  # maximized / full screen: the CSS zoom alone applies
         w, h = self._get_target_window_size(z, sw)
+        min_w, min_h = self._get_min_window_size(z)
         self._suppress_blur(2.0)
-        resize_window_centered(hwnd, w, h, min_logical_width=500, min_logical_height=420)
+        resize_window_centered(hwnd, w, h, min_logical_width=min_w, min_logical_height=min_h)
+
+    def start_resize(self, edge: str) -> None:
+        """Begin interactive 8-direction drag resize on the frameless window."""
+        if self._is_resizing:
+            return
+        hwnd = self._get_native_hwnd()
+        if not hwnd or self._current_window_mode(hwnd) != "normal":
+            return
+        min_w, min_h = self._get_min_window_size()
+        self._is_resizing = True
+        self._suppress_blur(3.0)
+
+        def _worker() -> None:
+            try:
+                res = interactive_resize_window(
+                    hwnd, edge, min_logical_width=min_w, min_logical_height=min_h
+                )
+                if res:
+                    logical_w, logical_h = res
+                    z = clamp_ui_zoom(self.settings.get("uiZoom", 100))
+                    sw = bool(self.settings.get("scaleWindowWithZoom", True))
+                    factor = (z / 100.0) if sw else 1.0
+                    self.settings["windowWidth"] = max(MIN_LAYOUT_WIDTH, int(round(logical_w / factor)))
+                    self.settings["windowHeight"] = max(MIN_LAYOUT_HEIGHT, int(round(logical_h / factor)))
+                    save_settings(self.settings)
+                    log.info(
+                        "window resized -> logical=%dx%d base=%dx%d (zoom=%d%%)",
+                        logical_w,
+                        logical_h,
+                        self.settings["windowWidth"],
+                        self.settings["windowHeight"],
+                        z,
+                    )
+            except Exception:
+                log.exception("interactive_resize_window failed")
+            finally:
+                self._is_resizing = False
+                self._suppress_blur(0.8)
+
+        threading.Thread(target=_worker, daemon=True, name="QuickChatResize").start()
 
     def _mode_rect(self, hwnd: int, mode: str) -> tuple[int, int, int, int] | None:
         rects = get_window_monitor_rects(hwnd)
@@ -583,6 +649,9 @@ class QuickChatApp:
             pythonw = Path(sys.executable)
         actual_startup = set_startup_enabled(want_startup, pythonw, Path(__file__).resolve())
         next_settings["launchAtLogin"] = actual_startup
+        # Preserve the latest dragged window dimensions (Settings draft doesn't edit them).
+        next_settings["windowWidth"] = self.settings.get("windowWidth", 0)
+        next_settings["windowHeight"] = self.settings.get("windowHeight", 0)
 
         self.settings = save_settings(next_settings)
         if self.settings.get("activePresetId"):
@@ -686,7 +755,7 @@ class QuickChatApp:
                 form = self.window.native
 
                 def _on_deactivate(_sender: Any, _args: Any) -> None:
-                    if not self.visible:
+                    if not self.visible or self._is_resizing:
                         return
                     if bool(self.settings.get("alwaysOnTop", True)):
                         return
@@ -752,7 +821,7 @@ class QuickChatApp:
         shown_at = self._last_shown_at
         delay = max(0.2, 0.8 - (time.monotonic() - shown_at))
         time.sleep(delay)
-        if not self.visible or self._last_shown_at != shown_at:
+        if not self.visible or self._is_resizing or self._last_shown_at != shown_at:
             return
         now = time.monotonic()
         if self.bridge.has_active_streams():
@@ -1113,6 +1182,17 @@ class QuickChatApp:
             threading.Thread(target=fn, args=(target,), daemon=True).start()
 
     def trigger_selection_translate(self) -> None:
+        # A double-tapped hotkey would interleave two synthetic Ctrl+C sequences and
+        # lose the user's original clipboard, so drop presses while one is running.
+        if not self._selection_lock.acquire(blocking=False):
+            log.info("selection action ignored (busy)")
+            return
+        try:
+            self._trigger_selection_translate()
+        finally:
+            self._selection_lock.release()
+
+    def _trigger_selection_translate(self) -> None:
         log.info("selection action triggered")
         t_hotkey = time.perf_counter()
         own_hwnd = self._get_native_hwnd()
@@ -1132,11 +1212,7 @@ class QuickChatApp:
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
         probe_thread.start()
-        captured = capture_selected_text(restore_previous=True, fallback_to_start=True)
-        if isinstance(captured, tuple):
-            text, auto_selected = captured
-        else:
-            text, auto_selected = captured, False
+        text, auto_selected = capture_selected_text()
         self._auto_selected_text = auto_selected
         probe_thread.join(0.7)
         state = probe["state"]
@@ -1219,14 +1295,12 @@ class QuickChatApp:
         if parsed.scheme.lower() not in ("http", "https"):
             return {"ok": False, "error": "僅支援 http:// 或 https:// 網址"}
         try:
-            if hasattr(os, "startfile"):
-                os.startfile(cleaned)  # type: ignore[attr-defined]
-            else:
-                webbrowser.open(cleaned, new=2)
-            log.info("open_url -> %s", cleaned)
+            os.startfile(cleaned)
+            # Host only: full URLs carry the user's search queries.
+            log.info("open_url -> %s", parsed.netloc)
             return {"ok": True}
         except Exception as exc:
-            log.exception("open_url failed: %s", cleaned)
+            log.exception("open_url failed: %s", parsed.netloc)
             return {"ok": False, "error": str(exc)}
 
     def paste_to_previous(self, text: str) -> dict[str, Any]:
@@ -1320,6 +1394,7 @@ class QuickChatApp:
             int(self.settings.get("uiZoom", 100)),
             bool(self.settings.get("scaleWindowWithZoom", True)),
         )
+        min_w, min_h = self._get_min_window_size()
         x, y = get_screen_center(init_w, init_h)
         self.window = webview.create_window(
             title=WINDOW_TITLE,
@@ -1329,7 +1404,7 @@ class QuickChatApp:
             height=init_h,
             x=x,
             y=y,
-            min_size=(500, 420),
+            min_size=(min_w, min_h),
             resizable=True,
             frameless=True,
             easy_drag=False,
@@ -1352,7 +1427,7 @@ class QuickChatApp:
             # pywebview has initialised pythonnet: importing `clr` concurrently with
             # webview start-up leaves a half-initialised module and crashes the sidecar.
             threading.Thread(
-                target=detect_focused_text_state, args=(5.0,), daemon=True, name="UiaWarmup"
+                target=probe_focused_text, args=(5.0,), daemon=True, name="UiaWarmup"
             ).start()
             self.show_signal.start()
             self._start_tray()

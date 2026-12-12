@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger("quick-chat")
+_save_lock = threading.Lock()
 
 EMOJI_TO_ICON: dict[str, str] = {
     "🌐": "languages",
@@ -138,6 +144,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "midnight",
     "uiZoom": DEFAULT_UI_ZOOM,
     "scaleWindowWithZoom": True,
+    "windowWidth": 0,
+    "windowHeight": 0,
     "alwaysOnTop": True,
     "hideOnBlur": True,
     "hideAfterCopy": False,
@@ -397,72 +405,79 @@ def _sanitize_custom_plugins(items: Any) -> list[dict[str, Any]]:
     return cleaned
 
 
-def load_settings() -> dict[str, Any]:
-    path = settings_path()
-    data = copy.deepcopy(DEFAULT_SETTINGS)
-    if path.exists():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-                if data.get("theme") == "dark":
-                    data["theme"] = "midnight"
-                elif data.get("theme") == "light":
-                    data["theme"] = "nordic"
-                elif data.get("theme") not in VALID_SKINS:
-                    data["theme"] = "midnight"
-                data["uiZoom"] = clamp_ui_zoom(data.get("uiZoom", DEFAULT_UI_ZOOM))
-                data["scaleWindowWithZoom"] = bool(data.get("scaleWindowWithZoom", True))
-                if data.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):
-                    data["selectionActionMode"] = "tooltip"
-                if "webShortcuts" in loaded:
-                    data["webShortcuts"] = _sanitize_web_shortcuts(loaded.get("webShortcuts"))
-                else:
-                    data["webShortcuts"] = copy.deepcopy(DEFAULT_WEB_SHORTCUTS)
-                if "selectionActions" in loaded:
-                    data["selectionActions"] = _sanitize_selection_actions(
-                        loaded.get("selectionActions")
-                    )
-                else:
-                    data["selectionActions"] = copy.deepcopy(DEFAULT_SELECTION_ACTIONS)
-                data["disabledLocalTools"] = _sanitize_disabled_tools(
-                    loaded.get("disabledLocalTools")
-                )
-                data["customPlugins"] = _sanitize_custom_plugins(
-                    loaded.get("customPlugins")
-                )
-                if not data.get("presets"):
-                    data["presets"] = copy.deepcopy(DEFAULT_SETTINGS["presets"])
-                else:
-                    data["presets"] = _migrate_preset_icons(data["presets"])
-        except Exception:
-            pass
-    return data
+def _sanitize_window_dim(val: Any, min_v: int, max_v: int) -> int:
+    try:
+        n = int(round(float(val)))
+    except (TypeError, ValueError):
+        return 0
+    if n <= 0:
+        return 0
+    return max(min_v, min(max_v, n))
 
 
-def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    if isinstance(settings.get("presets"), list):
-        settings["presets"] = _migrate_preset_icons(settings["presets"])
+def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
+    """Coerce every field the app relies on. Shared by load and save so a hand-edited
+    or half-written settings.json can never crash startup."""
     if settings.get("theme") not in VALID_SKINS:
         settings["theme"] = "midnight"
     settings["uiZoom"] = clamp_ui_zoom(settings.get("uiZoom", DEFAULT_UI_ZOOM))
     settings["scaleWindowWithZoom"] = bool(settings.get("scaleWindowWithZoom", True))
+    settings["windowWidth"] = _sanitize_window_dim(settings.get("windowWidth", 0), 420, 3840)
+    settings["windowHeight"] = _sanitize_window_dim(settings.get("windowHeight", 0), 340, 2160)
     if settings.get("selectionActionMode") not in ("tooltip", "menu", "direct-translate"):
         settings["selectionActionMode"] = "tooltip"
+    try:
+        settings["idleReclaimMinutes"] = max(0, int(settings.get("idleReclaimMinutes", 30)))
+    except (TypeError, ValueError):
+        settings["idleReclaimMinutes"] = 30
     if "webShortcuts" in settings:
         settings["webShortcuts"] = _sanitize_web_shortcuts(settings.get("webShortcuts"))
     if "selectionActions" in settings:
         settings["selectionActions"] = _sanitize_selection_actions(
             settings.get("selectionActions")
         )
-    settings["disabledLocalTools"] = _sanitize_disabled_tools(
-        settings.get("disabledLocalTools")
+    settings["disabledLocalTools"] = _sanitize_disabled_tools(settings.get("disabledLocalTools"))
+    settings["customPlugins"] = _sanitize_custom_plugins(settings.get("customPlugins"))
+    presets = settings.get("presets")
+    presets = [p for p in presets if isinstance(p, dict) and p.get("id")] if isinstance(presets, list) else []
+    settings["presets"] = (
+        _migrate_preset_icons(presets) if presets else copy.deepcopy(DEFAULT_SETTINGS["presets"])
     )
-    settings["customPlugins"] = _sanitize_custom_plugins(
-        settings.get("customPlugins")
-    )
+    return settings
+
+
+def load_settings() -> dict[str, Any]:
     path = settings_path()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    data = copy.deepcopy(DEFAULT_SETTINGS)
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("settings.json is not a JSON object")
+        except Exception as exc:
+            # Keep the unreadable file: the next save would otherwise silently replace
+            # the user's presets and API keys with defaults.
+            backup = path.with_name(f"settings.corrupt-{int(time.time())}.json")
+            try:
+                path.replace(backup)
+            except OSError:
+                pass
+            log.error("settings.json unreadable (%s); kept as %s, using defaults", exc, backup.name)
+        else:
+            data.update(loaded)
+            legacy = {"dark": "midnight", "light": "nordic"}
+            data["theme"] = legacy.get(data.get("theme"), data.get("theme"))
+    return _normalize(data)
+
+
+def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    _normalize(settings)
+    path = settings_path()
+    payload = json.dumps(settings, ensure_ascii=False, indent=2)
+    # JsApi calls run on separate threads; serialize writers and give each its own
+    # temp file so two saves can never interleave into one corrupt file.
+    with _save_lock:
+        tmp = path.with_name(f"settings.{os.getpid()}.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(path)
     return settings

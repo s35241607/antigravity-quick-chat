@@ -17,6 +17,8 @@ const props = defineProps<{
   settings: AppSettings
   models: ModelOption[]
   quotaGroups?: QuotaGroup[]
+  engineIcons?: Record<string, string>
+  refreshingQuota?: boolean
   externalPlugins?: ExternalPluginMeta[]
   pluginsDir?: string
   hotkeyError: string | null
@@ -29,6 +31,7 @@ const emit = defineEmits<{
   (e: 'preview-theme', skin: ThemeSkin): void
   (e: 'preview-zoom', zoom: number, scaleWindow: boolean): void
   (e: 'reload-plugins'): void
+  (e: 'refresh-quota'): void
 }>()
 
 type NavSection = 'presets' | 'shortcuts' | 'tools' | 'selection' | 'appearance' | 'general'
@@ -101,6 +104,8 @@ provideSettingsContext({
   draft,
   models: computed(() => props.models),
   quotaGroups: computed(() => props.quotaGroups || []),
+  engineIcons: computed(() => props.engineIcons || {}),
+  refreshingQuota: computed(() => Boolean(props.refreshingQuota)),
   externalPlugins: computed(() => props.externalPlugins || []),
   pluginsDir: computed(() => props.pluginsDir || ''),
   hotkeyError: computed(() => props.hotkeyError),
@@ -110,6 +115,7 @@ provideSettingsContext({
   previewTheme: (skin: ThemeSkin) => emit('preview-theme', skin),
   previewZoom: (zoom: number, scaleWindow: boolean) => emit('preview-zoom', zoom, scaleWindow),
   reloadPlugins: () => emit('reload-plugins'),
+  refreshQuota: () => emit('refresh-quota'),
 })
 
 function handleSave() {

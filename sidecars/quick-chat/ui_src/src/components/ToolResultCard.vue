@@ -183,10 +183,12 @@ function handleCopy(idx: number, val: string) {
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .item-status-badge.success {
-  background: rgba(52, 211, 153, 0.16);
+  background: color-mix(in srgb, var(--success) 16%, transparent);
   color: var(--success);
 }
 
@@ -196,7 +198,7 @@ function handleCopy(idx: number, val: string) {
 }
 
 .item-status-badge.warning {
-  background: rgba(251, 191, 36, 0.16);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
   color: var(--warning);
 }
 
