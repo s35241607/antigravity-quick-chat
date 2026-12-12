@@ -529,7 +529,13 @@ def _wait_modifiers_released(max_wait_s: float = 0.18) -> bool:
         time.sleep(0.01)
 
 
-def _send_ctrl_c_and_read(timeout_s: float = 0.22) -> str:
+def _send_ctrl_c_and_read(
+    timeout_s: float = 0.22,
+    give_up: threading.Event | None = None,
+    min_wait_s: float = 0.15,
+) -> str:
+    """Send Ctrl+C and wait up to `timeout_s` for the clipboard to change. When
+    `give_up` is set (UIA saw no selection), stop waiting once `min_wait_s` has passed."""
     seq_before = int(user32.GetClipboardSequenceNumber())
     scan_ctrl = int(user32.MapVirtualKeyW(VK_CONTROL, 0))
     scan_c = int(user32.MapVirtualKeyW(ord("C"), 0))
@@ -539,13 +545,18 @@ def _send_ctrl_c_and_read(timeout_s: float = 0.22) -> str:
     user32.keybd_event(ord("C"), scan_c, KEYEVENTF_KEYUP, 0)
     user32.keybd_event(VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP, 0)
 
-    deadline = time.monotonic() + timeout_s
+    start = time.monotonic()
+    deadline = start + timeout_s
     while time.monotonic() < deadline:
         time.sleep(0.025)
         if int(user32.GetClipboardSequenceNumber()) != seq_before:
             text = get_clipboard_text()
             if text and text.strip():
                 return text.strip()
+            return ""
+        if give_up is not None and give_up.is_set() and time.monotonic() - start >= min_wait_s:
+            log.info("selection copy: stopped waiting after %.0fms (UIA: no selection)",
+                     (time.monotonic() - start) * 1000)
             return ""
     return ""
 
@@ -583,11 +594,14 @@ def collapse_selection_to_end(hwnd: int) -> None:
         pass
 
 
-def capture_selected_text() -> tuple[str, bool]:
+def capture_selected_text(no_selection: threading.Event | None = None) -> tuple[str, bool]:
     """Release modifier keys, send Ctrl+C to the active window and capture the selected
     text. When nothing is highlighted, selects from the caret to the beginning of the
     text box (Ctrl+Shift+Home, then Shift+Home). Returns (captured_text, auto_selected)
-    and restores the previous clipboard text afterwards."""
+    and restores the previous clipboard text afterwards.
+
+    `no_selection` is set by a concurrent UIA probe that found the focused edit box
+    empty of selection; the first Ctrl+C then waits only ~0.15 s instead of 0.35 s."""
     prev_text = get_clipboard_text()
 
     # Wait for the hotkey's physical modifiers (e.g. Alt+E / Alt+Q) to come up, then
@@ -599,8 +613,9 @@ def capture_selected_text() -> tuple[str, bool]:
     # Chromium with many tabs (plus a concurrent cross-process UIA probe) can take well
     # over 160ms to service Ctrl+C. The loop returns as soon as the clipboard changes,
     # so a longer ceiling costs nothing for fast apps — and timing out too early makes
-    # the fallback auto-select the (empty) input box instead.
-    captured = _send_ctrl_c_and_read(timeout_s=0.35)
+    # the fallback auto-select the (empty) input box instead. Only when UIA already says
+    # the focused box holds no selection do we stop at ~0.15 s.
+    captured = _send_ctrl_c_and_read(timeout_s=0.35, give_up=no_selection)
     auto_selected = False
 
     if not captured:
@@ -723,13 +738,17 @@ def get_process_image(pid: int) -> str:
         kernel32.CloseHandle(h)
 
 
-def describe_window(hwnd: int, pid: int) -> str:
-    """'exe | class | title' for logging which window took the foreground."""
+def describe_window(hwnd: int, pid: int, include_title: bool = False) -> str:
+    """'exe | class' of the window that took the foreground, safe to log. Window
+    titles carry page names, mail subjects and file names, so they are added only
+    with include_title=True, for in-memory checks that never reach the log."""
     exe = "?"
     try:
         exe = get_process_image(pid) or "?"
         cls = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(wintypes.HWND(hwnd), cls, 256)
+        if not include_title:
+            return f"{exe} | {cls.value}"
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(wintypes.HWND(hwnd), title, 256)
         return f"{exe} | {cls.value} | {title.value[:60]}"

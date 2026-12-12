@@ -59,7 +59,11 @@
      name, never by content. Turns older than the retention period (default 30 days) are deleted at
      startup and every few hours, and the folder is capped at 100 MB (oldest turns go first, also with
      永久保留). Settings can turn recording off or delete everything.
-   - The app log (`flit.log`) rotates at 1 MB with 2 backups; `launcher.log` at 200 KB with 1 backup.
+   - The app log (`flit.log`) rotates at 1 MB with 2 backups; `launcher.log` at 200 KB with 1 backup;
+     `crash.log` (native crash dumps) is cleared at startup once it passes 1 MB.
+   - The log records each chat turn's model, timings, reply length and, on failure, the error message.
+     It never records prompts, replies or selected text. When another window takes focus it records
+     that window's program and class, never its title.
 
 8. **Window Switcher (Alt+W)**
    - Window titles are read only when the switcher opens, shown in the Flit window, and never logged or

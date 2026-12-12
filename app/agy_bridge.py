@@ -446,6 +446,71 @@ INLINE_STANDBY = "__inline__"
 INLINE_RUN = "__inline_run__"
 
 
+def _one_line(text: str, limit: int = 300) -> str:
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+class TurnLog:
+    """Logs each chat turn's outcome and timing from the events sent to the page.
+    Records engine, model, timings and reply length; never the prompt or reply text.
+    Error messages are logged (one line, capped): they are Flit's own text or the
+    engine's stderr tail, which is what a failure report needs."""
+
+    MAX_OPEN = 50
+
+    def __init__(self) -> None:
+        self._turns: dict[str, dict[str, Any]] = {}
+        self._stopped: list[str] = []
+        self._lock = threading.Lock()
+
+    def start(self, message_id: str, preset_id: str, model: str) -> None:
+        if not message_id:
+            return
+        with self._lock:
+            if len(self._turns) >= self.MAX_OPEN:
+                self._turns.pop(next(iter(self._turns)))
+            self._turns[message_id] = {
+                "preset": preset_id, "model": model, "t0": time.perf_counter(), "first": None,
+            }
+
+    def observe(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind not in ("delta", "done", "error"):
+            return
+        mid = str(event.get("messageId") or "")
+        with self._lock:
+            turn = self._turns.get(mid)
+            if kind == "delta":
+                if turn is not None and turn["first"] is None:
+                    turn["first"] = time.perf_counter() - turn["t0"]
+                return
+            self._turns.pop(mid, None)
+            if turn is None and mid in self._stopped:
+                self._stopped.remove(mid)
+                return
+        model = turn["model"] if turn else "?"
+        took = f"{time.perf_counter() - turn['t0']:.2f}s" if turn else "?"
+        first = f"{turn['first']:.2f}s" if turn and turn["first"] is not None else "-"
+        if kind == "done":
+            log.info(
+                "chat turn ok [%s]: first_token=%s done=%s chars=%d",
+                model, first, took, len(str(event.get("text") or "")),
+            )
+        else:
+            log.warning("chat turn failed [%s] after %s: %s", model, took, _one_line(str(event.get("error") or "")))
+
+    def stopped(self, preset_id: str) -> None:
+        with self._lock:
+            mids = [m for m, t in self._turns.items() if t["preset"] == preset_id]
+            turns = [self._turns.pop(m) for m in mids]
+            # The killed process may still report an error for this turn: not a failure.
+            self._stopped.extend(mids)
+            del self._stopped[: -self.MAX_OPEN]
+        for turn in turns:
+            log.info("chat turn stopped by user [%s] after %.2fs", turn["model"], time.perf_counter() - turn["t0"])
+
+
 class AgyBridge:
     def __init__(
         self,
@@ -453,7 +518,16 @@ class AgyBridge:
         idle_reclaim_minutes: int = 30,
         auto_clean: bool = True,
     ) -> None:
-        self._emit = emit_event
+        self._turn_log = TurnLog()
+
+        def _emit_and_log(event: dict[str, Any]) -> None:
+            emit_event(event)
+            try:
+                self._turn_log.observe(event)
+            except Exception:
+                log.debug("turn log failed", exc_info=True)
+
+        self._emit = _emit_and_log
         self._idle_reclaim_minutes = max(0, int(idle_reclaim_minutes))
         self._auto_clean = auto_clean
         self._sessions: dict[str, PresetSession] = {}
@@ -1392,6 +1466,7 @@ class AgyBridge:
     ) -> None:
         img_list = images or []
         engine = split_engine(model)[0]
+        self._turn_log.start(message_id, preset_id, model)
         if engine == ENGINE_CLAUDE_API:
             self._send_via_claude_api(preset_id, message_id, text, system_prompt, model, img_list)
             return
@@ -1673,6 +1748,7 @@ class AgyBridge:
             clean_conversation_async(cid)
 
     def stop_generation(self, preset_id: str, auto_clean: bool = True) -> None:
+        self._turn_log.stopped(preset_id)
         ev = self._api_cancel.get(preset_id)
         if ev:
             ev.set()

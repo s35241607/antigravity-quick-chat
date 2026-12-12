@@ -72,7 +72,7 @@ flit/
             └── __tests__/           # vitest: localTools, translationParser, webShortcuts, markdown XSS, motion, windowMatch
 ```
 
-Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `flit.log`, `launcher.log`).
+Runtime locations: program `%LOCALAPPDATA%\Programs\Flit\app` (with its `.venv`), data `%LOCALAPPDATA%\Flit` (`settings.json`, `history\`, `plugins\`, `flit.log`, `launcher.log`, `crash.log`).
 
 ---
 
@@ -152,6 +152,7 @@ Run `install.ps1` and `deploy-local.ps1` from the user's real terminal: an agent
 ### Idle Cost, Window Switcher & Glass (`window_switcher.py`, `app.py`, `hotkey.py`)
 - **Nothing runs while idle**: no polling, no resident hooks, threads or timers. The switcher enumerates windows only when it opens and fetches icons only when the list asks (`IconCache`, LRU 64). CSS animations pause under `html[data-paused]` (DESIGN.md section 6). The native toolbar's frame timer (and its `timeBeginPeriod(1)`) runs only while a fade, the chip entrance, a hover fade or a run's progress bar moves (`_sync_timer()`). Hidden-idle CPU must stay about 0%.
 - **The switcher's window titles are private**: `list_windows` sends them to the WebView only. Never log them, write them to disk or put them in usage stats: `switcher_stats.json` keeps executable names only (at most 200), and the switcher logs counts.
+- **Logging**: no window titles anywhere in `flit.log` (`describe_window()` leaves them out unless `include_title=True`, which is for in-memory checks only), and no prompts, replies or selected text (log lengths). Chat turns are logged centrally by `TurnLog` from the events `AgyBridge._emit` sends; a new engine path needs only `send_message` to call `_turn_log.start`. Uncaught exceptions (main and threads) go to `flit.log`, native faults to `crash.log` via `faulthandler`.
 - `switch_window` / `paste_to_window` act only on an hwnd from the last `list_windows` that still exists (`WindowSwitcher.checked`); they never take a handle the page made up.
 - Pasting into or moving an elevated window fails under UIPI: return the error (the text stays on the clipboard) and let the page explain it. Never retry elevated.
 - Import `clr` / `System.*` inside the function that needs them (`_icon_data_url`, `set_glass`): importing `clr` while the webview starts crashes Flit.

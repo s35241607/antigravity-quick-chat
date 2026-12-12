@@ -110,6 +110,43 @@ logging.basicConfig(
 )
 log = logging.getLogger("flit")
 
+
+def _install_crash_logging() -> None:
+    """pythonw has no stderr, so an uncaught exception or a native crash used to leave
+    only 'exited with code X' in launcher.log. Python exceptions go to flit.log;
+    native faults (pythonnet / WinForms access violations) to crash.log."""
+
+    def _main_hook(exc_type, exc, tb) -> None:  # type: ignore[no-untyped-def]
+        if issubclass(exc_type, KeyboardInterrupt):
+            return
+        log.critical("uncaught exception", exc_info=(exc_type, exc, tb))
+
+    def _thread_hook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is SystemExit:
+            return
+        name = args.thread.name if args.thread else "?"
+        log.error("uncaught exception in thread %s", name,
+                  exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = _main_hook
+    threading.excepthook = _thread_hook
+
+    try:
+        import faulthandler
+
+        path = get_data_dir() / "crash.log"
+        if path.exists() and path.stat().st_size > 1_000_000:
+            path.unlink()
+        global _crash_file
+        _crash_file = open(path, "a", encoding="utf-8")  # kept open for faulthandler
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except Exception:
+        log.warning("native crash logging unavailable", exc_info=True)
+
+
+_crash_file = None
+_install_crash_logging()
+
 WINDOW_TITLE = "Flit"
 WINDOW_WIDTH = 740
 WINDOW_HEIGHT = 600
@@ -395,7 +432,7 @@ class FlitApp:
             on_copy_result=copy_to_clipboard,
             on_paste_result=self._paste_tooltip_result,
             should_ignore_blur=lambda hwnd, pid: self._is_agy_related_window(
-                pid, describe_window(hwnd, pid)
+                pid, describe_window(hwnd, pid, include_title=True)
             ),
             on_continue_result=self._on_tooltip_continue,
             # The page's motion level (settings + Windows animation effects + contrast).
@@ -1114,8 +1151,9 @@ class FlitApp:
         if own_hwnd and get_root_owner(fg_hwnd) == own_hwnd:
             log.info("ignored deactivate: owned dialog in front (fg=%s)", fg_hwnd)
             return
+        # The title helps spot agy's console host but never goes into the log.
         who = describe_window(fg_hwnd, fg_pid)
-        if self._is_agy_related_window(fg_pid, who):
+        if self._is_agy_related_window(fg_pid, describe_window(fg_hwnd, fg_pid, include_title=True)):
             log.info("ignored deactivate: background agy process focus bounce (pid=%s [%s])", fg_pid, who)
             # Pull focus back so the caret isn't left on the flashing console window.
             if self.visible:
@@ -1578,13 +1616,17 @@ class FlitApp:
         # Ctrl+C runs, before the tooltip takes focus.
         probe: dict[str, Any] = {"state": "unknown", "rect": None}
         caret = has_win32_caret(self._prev_hwnd)
+        no_selection = threading.Event()
 
         def _probe() -> None:
             probe.update(probe_focused_text(0.6))
+            # Lets the capture stop waiting for a Ctrl+C that will never copy anything.
+            if probe.get("state") == "edit-no-selection":
+                no_selection.set()
 
         probe_thread = threading.Thread(target=_probe, daemon=True, name="SelectionProbe")
         probe_thread.start()
-        text, auto_selected = capture_selected_text()
+        text, auto_selected = capture_selected_text(no_selection)
         self._auto_selected_text = auto_selected
         probe_thread.join(0.7)
         state = probe["state"]
