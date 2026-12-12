@@ -1,5 +1,6 @@
 import { onUnmounted, ref, watch, type Ref } from 'vue'
 import type { AppSettings } from '../types'
+import { callApi, hasBridge } from '../utils/bridge'
 
 export const MIN_ZOOM = 70
 export const MAX_ZOOM = 150
@@ -34,19 +35,15 @@ export function useZoom(settings: Ref<AppSettings>, showToast: (msg: string) => 
       showToast(`介面縮放：${clamped}%`)
     }
     if (!changed && !zoomPreviewDirty.value) return
-    if (window.pywebview?.api?.set_zoom) {
+    if (hasBridge()) {
       // Immediately resize native window without disk I/O, then debounce persistence.
-      window.pywebview.api.set_zoom(clamped, settings.value.scaleWindowWithZoom, false)
+      void callApi('set_zoom', clamped, settings.value.scaleWindowWithZoom, false)
       if (persistTimer !== null) {
         window.clearTimeout(persistTimer)
       }
       persistTimer = window.setTimeout(() => {
         persistTimer = null
-        window.pywebview?.api?.set_zoom(
-          settings.value.uiZoom,
-          settings.value.scaleWindowWithZoom,
-          true
-        )
+        void callApi('set_zoom', settings.value.uiZoom, settings.value.scaleWindowWithZoom, true)
       }, 220)
     }
   }
@@ -62,14 +59,14 @@ export function useZoom(settings: Ref<AppSettings>, showToast: (msg: string) => 
   function previewZoom(zoom: number, scaleWindow: boolean) {
     zoomPreviewDirty.value = true
     applyZoom(zoom)
-    window.pywebview?.api?.preview_zoom?.(zoom, scaleWindow)
+    void callApi('preview_zoom', zoom, scaleWindow)
   }
 
   function revertZoomPreview() {
     if (!zoomPreviewDirty.value) return
     zoomPreviewDirty.value = false
     applyZoom(settings.value.uiZoom)
-    window.pywebview?.api?.preview_zoom?.(settings.value.uiZoom, settings.value.scaleWindowWithZoom)
+    void callApi('preview_zoom', settings.value.uiZoom, settings.value.scaleWindowWithZoom)
   }
 
   watch(

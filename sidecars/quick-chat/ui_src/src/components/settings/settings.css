@@ -1220,6 +1220,21 @@
   color: var(--danger);
 }
 
+.qc-settings .ext-row.untrusted {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+
+.qc-settings .ext-row.untrusted .ext-desc {
+  color: var(--warning);
+}
+
+.qc-settings .ext-sha {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .qc-settings .ext-empty {
   font-size: 11.5px;
   color: var(--text-muted);
@@ -1385,6 +1400,22 @@
   border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+}
+
+.qc-settings .api-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qc-settings .api-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qc-settings .api-clear-btn {
+  height: 28px;
+  padding: 0 10px;
 }
 
 .qc-settings .hint-error {

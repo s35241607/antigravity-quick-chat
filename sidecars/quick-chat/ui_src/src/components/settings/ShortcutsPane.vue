@@ -9,6 +9,7 @@ import {
 import { COMPANY_SHORTCUT_TEMPLATES, resolveShortcutUrl } from '../../utils/webShortcuts'
 import { type WebShortcut } from '../../types'
 import { useSettingsContext } from './context'
+import { callApi, hasBridge } from '../../utils/bridge'
 
 const { draft, menuCloseTick } = useSettingsContext()
 
@@ -66,8 +67,8 @@ function appendUrlToken(token: '{q}' | '{raw}') {
 function testOpenShortcut() {
   const url = selectedShortcutPreview.value
   if (!url) return
-  if (window.pywebview?.api?.open_url) {
-    window.pywebview.api.open_url(url)
+  if (hasBridge()) {
+    void callApi('open_url', url)
   } else {
     window.open(url, '_blank', 'noopener')
   }

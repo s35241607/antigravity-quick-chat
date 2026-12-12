@@ -12,6 +12,7 @@ import CustomSelect from '../CustomSelect.vue'
 import { LOCAL_SLASH_COMMANDS, STARTER_CUSTOM_PLUGINS } from '../../utils/localTools'
 import { type CustomSlashPlugin } from '../../types'
 import { useSettingsContext } from './context'
+import { callApi } from '../../utils/bridge'
 
 const { draft, externalPlugins, pluginsDir, actionPresetOptions, menuCloseTick, reloadPlugins } = useSettingsContext()
 
@@ -89,11 +90,16 @@ function appendPluginToken(token: string) {
 }
 
 async function handleOpenPluginsFolder() {
-  await window.pywebview?.api?.open_plugins_folder?.()
+  await callApi('open_plugins_folder')
+}
+
+async function handleTrustPlugin(filePath: string) {
+  const res = await callApi('trust_plugin', filePath)
+  if (res?.ok) reloadPlugins()
 }
 
 async function handleCreateExamplePlugin() {
-  const res = await window.pywebview?.api?.create_example_plugin?.()
+  const res = await callApi('create_example_plugin')
   if (res?.ok) {
     reloadPlugins()
   }
@@ -356,7 +362,7 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
             v-for="ext in externalPlugins"
             :key="ext.id"
             class="ext-row"
-            :class="{ hasError: Boolean(ext.error) }"
+            :class="{ hasError: Boolean(ext.error) && !ext.untrusted, untrusted: ext.untrusted }"
           >
             <div class="ext-row-left">
               <span class="kw-badge">/{{ ext.cmd }}</span>
@@ -364,8 +370,20 @@ watch(menuCloseTick, () => (showPluginTemplateMenu.value = false))
               <div class="ext-info">
                 <span class="ext-name">{{ ext.name }}</span>
                 <span class="ext-desc">{{ ext.error ? ext.error : ext.description || ext.fileName }}</span>
+                <span v-if="ext.untrusted && ext.sha256" class="ext-sha" :title="ext.filePath">
+                  SHA-256 {{ ext.sha256.slice(0, 16) }}…
+                </span>
               </div>
             </div>
+            <button
+              v-if="ext.untrusted"
+              type="button"
+              class="ext-btn"
+              :title="`執行 ${ext.filePath} 前請確認來源可信：外掛擁有與你相同的系統權限`"
+              @click="handleTrustPlugin(ext.filePath)"
+            >
+              <span>信任並啟用</span>
+            </button>
             <button
               v-if="!ext.error"
               type="button"

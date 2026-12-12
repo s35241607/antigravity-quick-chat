@@ -44,6 +44,7 @@ const emit = defineEmits<{
   (e: 'preview-image', src: string): void
   (e: 'regenerate', messageId: string): void
   (e: 'edit', messageId: string): void
+  (e: 'open-url', url: string): void
 }>()
 
 const copiedKey = ref<string | null>(null)
@@ -141,6 +142,14 @@ function handleSpeak(slot: string, text: string, lang = '', slow = false) {
 function handleMarkdownClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   if (!target) return
+  // Links in model output never navigate the WebView itself: they go through the host's
+  // http/https-only open_url (the renderer already turns other schemes into '#').
+  const link = target.closest('a[href]') as HTMLAnchorElement | null
+  if (link) {
+    event.preventDefault()
+    if (/^https?:/i.test(link.href)) emit('open-url', link.href)
+    return
+  }
   const btn = target.closest('.code-copy-btn') as HTMLButtonElement | null
   if (!btn) return
   const encoded = btn.getAttribute('data-code') || ''
@@ -473,7 +482,12 @@ function handleMarkdownClick(event: MouseEvent) {
             </div>
 
             <!-- Notes -->
-            <div v-if="renderedNotesHtml" class="trans-notes markdown-body" v-html="renderedNotesHtml" />
+            <div
+              v-if="renderedNotesHtml"
+              class="trans-notes markdown-body"
+              v-html="renderedNotesHtml"
+              @click="handleMarkdownClick"
+            />
           </div>
 
           <!-- Standard Markdown View -->

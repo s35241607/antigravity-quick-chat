@@ -282,6 +282,9 @@ export interface ExternalPluginMeta {
   fileName: string
   filePath: string
   error: string | null
+  /** Python plugin whose current contents the user has not trusted yet (not executed). */
+  untrusted?: boolean
+  sha256?: string
 }
 
 export interface LocalToolItem {
@@ -376,8 +379,15 @@ export interface AppSettings {
   defaultModel: string
   autoCleanConversations: boolean
   prewarmEnabled: boolean
+  /** Only what the user typed in this Settings session; stored keys never reach the UI. */
   geminiApiKey: string
   anthropicApiKey: string
+  /** Host-provided: a key is stored (encrypted). */
+  geminiApiKeySet?: boolean
+  anthropicApiKeySet?: boolean
+  /** Sent on save to delete the stored key. */
+  geminiApiKeyClear?: boolean
+  anthropicApiKeyClear?: boolean
   activePresetId: string
   webShortcuts: WebShortcut[]
   selectionActions: SelectionAction[]
@@ -436,6 +446,8 @@ export interface PyWebViewApi {
   prewarm_preset: (presetId: string, modelOverride?: string) => Promise<void>
   save_settings: (settings: AppSettings) => Promise<{
     ok: boolean
+    geminiApiKeySet: boolean
+    anthropicApiKeySet: boolean
     hotkeyActive: boolean
     hotkeyError: string | null
     translateHotkeyActive: boolean
@@ -466,6 +478,7 @@ export interface PyWebViewApi {
     arg?: string
   ) => Promise<{ ok: boolean; result?: LocalToolResult; error?: string }>
   open_plugins_folder: () => Promise<{ ok: boolean; path?: string; error?: string }>
+  trust_plugin: (filePath: string) => Promise<{ ok: boolean; error?: string; plugins?: ExternalPluginMeta[] }>
   create_example_plugin: () => Promise<{
     ok: boolean
     path?: string

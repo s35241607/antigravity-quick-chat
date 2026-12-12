@@ -11,6 +11,18 @@ import { useSettingsContext } from './context'
 
 const { draft, models, quotaGroups, engineIcons, refreshingQuota, refreshQuota, hotkeyError, translateHotkeyError } = useSettingsContext()
 
+type SecretKey = 'geminiApiKey' | 'anthropicApiKey'
+
+function keyPlaceholder(key: SecretKey, unsetHint: string): string {
+  if (draft.value[`${key}Clear`]) return '儲存後將刪除已保存的金鑰'
+  return draft.value[`${key}Set`] ? '已設定（加密保存）；留空不變更，輸入新值即取代' : unsetHint
+}
+
+function toggleClear(key: SecretKey) {
+  draft.value[`${key}Clear`] = !draft.value[`${key}Clear`]
+  if (draft.value[`${key}Clear`]) draft.value[key] = ''
+}
+
 const idleOptions: SelectOption[] = [
   { value: 15, label: '15 分鐘' },
   { value: 30, label: '30 分鐘（推薦）' },
@@ -150,11 +162,23 @@ const idleOptions: SelectOption[] = [
           <Zap :size="12" />
           Gemini API Key（選填：啟用「API」分頁的 Gemini 模型）
         </span>
-        <input
-          v-model="draft.geminiApiKey"
-          type="password"
-          placeholder="到 aistudio.google.com 取得；留空則 API 分頁的 Gemini 顯示未連接"
-        />
+        <span class="api-input-row">
+          <input
+            v-model="draft.geminiApiKey"
+            type="password"
+            autocomplete="off"
+            :disabled="draft.geminiApiKeyClear"
+            :placeholder="keyPlaceholder('geminiApiKey', '到 aistudio.google.com 取得；留空則 API 分頁的 Gemini 顯示未連接')"
+          />
+          <button
+            v-if="draft.geminiApiKeySet"
+            type="button"
+            class="btn-secondary api-clear-btn"
+            @click.prevent="toggleClear('geminiApiKey')"
+          >
+            {{ draft.geminiApiKeyClear ? '復原' : '清除' }}
+          </button>
+        </span>
       </label>
 
       <label class="field api-box">
@@ -162,11 +186,23 @@ const idleOptions: SelectOption[] = [
           <KeyRound :size="12" />
           Anthropic API Key（選填：啟用「API」分頁的 Claude 模型）
         </span>
-        <input
-          v-model="draft.anthropicApiKey"
-          type="password"
-          placeholder="留空＝沿用 ANTHROPIC_API_KEY 環境變數或 ant auth login"
-        />
+        <span class="api-input-row">
+          <input
+            v-model="draft.anthropicApiKey"
+            type="password"
+            autocomplete="off"
+            :disabled="draft.anthropicApiKeyClear"
+            :placeholder="keyPlaceholder('anthropicApiKey', '留空＝沿用 ANTHROPIC_API_KEY 環境變數或 ant auth login')"
+          />
+          <button
+            v-if="draft.anthropicApiKeySet"
+            type="button"
+            class="btn-secondary api-clear-btn"
+            @click.prevent="toggleClear('anthropicApiKey')"
+          >
+            {{ draft.anthropicApiKeyClear ? '復原' : '清除' }}
+          </button>
+        </span>
       </label>
     </div>
   </div>

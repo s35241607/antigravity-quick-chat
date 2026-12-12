@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { QuotaGroup } from '../types'
+import { callApi, hasBridge } from '../utils/bridge'
 
 /** Quota of every engine; ModelSelect picks the group that applies to its model. */
 export function useQuota() {
@@ -18,13 +19,11 @@ export function useQuota() {
   }
 
   async function handleRefreshQuota() {
-    if (!window.pywebview?.api?.refresh_quota || refreshingQuota.value) return
+    if (!hasBridge() || refreshingQuota.value) return
     refreshingQuota.value = true
     try {
-      const groups = await window.pywebview.api.refresh_quota()
+      const groups = await callApi('refresh_quota')
       if (groups && groups.length) setQuota(groups)
-    } catch (err) {
-      console.error('refresh_quota failed', err)
     } finally {
       refreshingQuota.value = false
     }

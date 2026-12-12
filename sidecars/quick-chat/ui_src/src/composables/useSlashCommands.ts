@@ -6,6 +6,7 @@ import {
   runLocalSlashCommand,
 } from '../utils/localTools'
 import { resolveShortcutUrl } from '../utils/webShortcuts'
+import { callApi, hasBridge } from '../utils/bridge'
 import type {
   AppSettings,
   CustomSlashPlugin,
@@ -350,11 +351,12 @@ export function useSlashCommands(deps: SlashCommandDeps) {
     const label = `/${ext.cmd}${arg.trim() ? ' ' + arg.trim() : ''}`
     inputText.value = ''
     resizeTextarea()
-    if (!window.pywebview?.api?.run_external_plugin) {
+    if (!hasBridge()) {
       showToast('外部 Python Plugin 需在 Sidecar 環境執行')
       return
     }
-    const resp = await window.pywebview.api.run_external_plugin(ext.id, arg)
+    const resp = await callApi('run_external_plugin', ext.id, arg)
+    if (!resp) return
     if (resp.result) {
       appendLocalToolCard(label, resp.result)
       if (resp.ok && resp.result.primaryCopy) {

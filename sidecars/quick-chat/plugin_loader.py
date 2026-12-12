@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import json
 import logging
 import os
-import traceback
+import subprocess
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from engines import _no_window_kwargs
 from storage import get_plugins_dir
 
 log = logging.getLogger("quick-chat")
@@ -84,15 +86,65 @@ def run(arg: str) -> dict:
 '''
 
 
-class PluginManager:
-    """Discovers and executes user-installed external plugins from <data_dir>/plugins/."""
+RUNNER = Path(__file__).with_name("plugin_runner.py")
+META_TIMEOUT_S = 8
+RUN_TIMEOUT_S = 15
 
-    def __init__(self) -> None:
-        self._py_modules: dict[str, tuple[Path, Any]] = {}
+
+def _python_exe() -> str:
+    # pythonw has no console streams; prefer the console python next to it for pipes.
+    exe = Path(sys.executable)
+    console = exe.with_name("python.exe")
+    return str(console if console.exists() else exe)
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class PluginManager:
+    """Discovers and executes user-installed external plugins from <data_dir>/plugins/.
+
+    Python plugins never run inside this process: each metadata read and each run is a
+    separate `python -I plugin_runner.py` with a timeout, and only files whose SHA-256
+    the user trusted (Settings → 工具與擴充) are executed at all.
+    """
+
+    def __init__(
+        self,
+        get_trusted: Callable[[], dict[str, str]],
+        set_trusted: Callable[[dict[str, str]], None],
+    ) -> None:
+        self._get_trusted = get_trusted
+        self._set_trusted = set_trusted
+        self._py_entries: dict[str, tuple[Path, str]] = {}  # id -> (path, trusted sha256)
+
+    def _runner(self, args: list[str], timeout: float) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(
+                [_python_exe(), "-I", str(RUNNER), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                cwd=str(get_plugins_dir()),
+                **_no_window_kwargs(),
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": f"外掛執行超過 {timeout:g} 秒，已中止"}
+        except OSError as exc:
+            return {"ok": False, "error": f"無法啟動外掛程序：{exc}"}
+        try:
+            data = json.loads(proc.stdout or "")
+            return data if isinstance(data, dict) else {"ok": False, "error": "外掛回傳格式錯誤"}
+        except ValueError:
+            tail = (proc.stderr or "").strip().splitlines()[-3:]
+            return {"ok": False, "error": "外掛沒有回傳結果" + (f"：{' / '.join(tail)}" if tail else "")}
 
     def discover(self) -> list[dict[str, Any]]:
         plugins_dir = get_plugins_dir()
-        self._py_modules.clear()
+        self._py_entries.clear()
         found: list[dict[str, Any]] = []
 
         for path in sorted(plugins_dir.iterdir()):
@@ -107,49 +159,66 @@ class PluginManager:
 
     def _load_python_plugin(self, path: Path) -> dict[str, Any]:
         stem = path.stem
-        fallback_id = f"ext-py-{stem}"
+        entry: dict[str, Any] = {
+            "id": f"ext-py-{stem}",
+            "cmd": stem.lower(),
+            "name": path.name,
+            "description": "",
+            "usage": f"/{stem.lower()}",
+            "runtime": "python",
+            "fileName": path.name,
+            "filePath": str(path),
+            "error": None,
+        }
         try:
-            spec = importlib.util.spec_from_file_location(f"qc_plugin_{stem}", str(path))
-            if spec is None or spec.loader is None:
-                raise RuntimeError("無法建立 Python 模組規格")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
+            sha = file_sha256(path)
+        except OSError as exc:
+            entry["error"] = f"無法讀取：{exc}"
+            return entry
+        entry["sha256"] = sha
+        if self._get_trusted().get(str(path)) != sha:
+            # Never import an untrusted file, not even to read its PLUGIN metadata.
+            entry["untrusted"] = True
+            entry["error"] = "尚未信任：確認來源後按「信任」才會執行（檔案內容變更後需重新信任）"
+            return entry
 
-            meta = getattr(mod, "PLUGIN", None)
-            runner = getattr(mod, "run", None)
-            if not isinstance(meta, dict) or not callable(runner):
-                raise ValueError("需定義 PLUGIN dict 與 run(arg) 函式")
-
-            cmd = str(meta.get("cmd", "")).strip().lstrip("/").lower()
-            if not cmd:
-                raise ValueError("PLUGIN['cmd'] 不可為空")
-
-            pid = str(meta.get("id") or fallback_id).strip()
-            self._py_modules[pid] = (path, mod)
-            return {
+        res = self._runner(["meta", str(path)], META_TIMEOUT_S)
+        meta = res.get("meta") if res.get("ok") else None
+        if not isinstance(meta, dict):
+            entry["error"] = f"載入失敗：{res.get('error') or '未知錯誤'}"
+            log.warning("Failed to load plugin %s: %s", path.name, entry["error"])
+            return entry
+        cmd = str(meta.get("cmd", "")).strip().lstrip("/").lower()
+        if not cmd:
+            entry["error"] = "載入失敗：PLUGIN['cmd'] 不可為空"
+            return entry
+        pid = str(meta.get("id") or entry["id"]).strip()
+        self._py_entries[pid] = (path, sha)
+        entry.update(
+            {
                 "id": pid,
                 "cmd": cmd,
                 "name": str(meta.get("name") or cmd).replace("／", " / ").strip(),
                 "description": str(meta.get("description") or "").replace("／", " / ").strip(),
                 "usage": str(meta.get("usage") or f"/{cmd}").strip(),
-                "runtime": "python",
-                "fileName": path.name,
-                "filePath": str(path),
-                "error": None,
             }
-        except BaseException as exc:  # incl. SystemExit: a plugin must never stop startup
-            log.warning("Failed to load plugin %s: %s", path.name, exc)
-            return {
-                "id": fallback_id,
-                "cmd": stem.lower(),
-                "name": path.name,
-                "description": f"載入失敗：{exc}",
-                "usage": f"/{stem.lower()}",
-                "runtime": "python",
-                "fileName": path.name,
-                "filePath": str(path),
-                "error": str(exc),
-            }
+        )
+        return entry
+
+    def trust(self, file_path: str) -> dict[str, Any]:
+        """Trust the current contents of one .py file inside the plugins folder."""
+        plugins_dir = get_plugins_dir().resolve()
+        try:
+            path = Path(file_path).resolve()
+        except OSError:
+            return {"ok": False, "error": "路徑無效"}
+        if path.parent != plugins_dir or path.suffix.lower() != ".py" or not path.is_file():
+            return {"ok": False, "error": "只能信任外掛資料夾內的 .py 檔案"}
+        trusted = dict(self._get_trusted())
+        trusted[str(Path(file_path))] = file_sha256(path)
+        self._set_trusted(trusted)
+        log.info("plugin trusted: %s", path.name)
+        return {"ok": True, "plugins": self.discover()}
 
     def _load_json_plugin(self, path: Path) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -200,48 +269,32 @@ class PluginManager:
         return results
 
     def run_python_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
-        entry = self._py_modules.get(plugin_id)
+        entry = self._py_entries.get(plugin_id)
         if entry is None:
             self.discover()
-            entry = self._py_modules.get(plugin_id)
+            entry = self._py_entries.get(plugin_id)
         if entry is None:
-            return {
-                "ok": False,
-                "error": f"找不到外掛：{plugin_id}",
-            }
-        path, mod = entry
+            return {"ok": False, "error": f"找不到外掛或尚未信任：{plugin_id}"}
+        path, sha = entry
         try:
-            out = mod.run(arg or "")
-            if isinstance(out, dict):
-                result = {
-                    "title": str(out.get("title") or getattr(mod, "PLUGIN", {}).get("name") or path.stem),
-                    "subtitle": out.get("subtitle"),
-                    "kind": str(out.get("kind") or "plugin"),
-                    "items": out.get("items") if isinstance(out.get("items"), list) else [],
-                    "primaryCopy": out.get("primaryCopy"),
-                }
-            else:
-                text_val = str(out)
-                result = {
-                    "title": str(getattr(mod, "PLUGIN", {}).get("name") or path.stem),
-                    "kind": "plugin",
-                    "items": [{"label": "輸出結果", "value": text_val, "mono": True}],
-                    "primaryCopy": text_val,
-                }
-            return {"ok": True, "result": result}
-        except Exception as exc:
-            tb = traceback.format_exc(limit=3)
-            log.warning("Plugin %s raised error: %s", plugin_id, exc)
+            if file_sha256(path) != sha:
+                return {"ok": False, "error": f"「{path.name}」內容已變更，請到設定重新信任"}
+        except OSError as exc:
+            return {"ok": False, "error": f"無法讀取外掛：{exc}"}
+
+        res = self._runner(["run", str(path), arg or ""], RUN_TIMEOUT_S)
+        if not res.get("ok"):
+            log.warning("Plugin %s failed: %s", plugin_id, res.get("error"))
             return {
                 "ok": False,
-                "error": str(exc),
+                "error": str(res.get("error") or "外掛執行失敗"),
                 "result": {
                     "title": f"外掛執行錯誤：{path.name}",
                     "kind": "plugin",
                     "items": [
                         {
-                            "label": "錯誤堆疊",
-                            "value": tb.strip(),
+                            "label": "錯誤",
+                            "value": str(res.get("trace") or res.get("error") or "").strip(),
                             "mono": True,
                             "codeLang": "text",
                             "badge": "錯誤",
@@ -250,12 +303,36 @@ class PluginManager:
                     ],
                 },
             }
+        out = res.get("out")
+        name = str(res.get("name") or path.stem)
+        if isinstance(out, dict):
+            result = {
+                "title": str(out.get("title") or name),
+                "subtitle": out.get("subtitle"),
+                "kind": str(out.get("kind") or "plugin"),
+                "items": out.get("items") if isinstance(out.get("items"), list) else [],
+                "primaryCopy": out.get("primaryCopy"),
+            }
+        else:
+            text_val = "" if out is None else str(out)
+            result = {
+                "title": name,
+                "kind": "plugin",
+                "items": [{"label": "輸出結果", "value": text_val, "mono": True}],
+                "primaryCopy": text_val,
+            }
+        return {"ok": True, "result": result}
 
     def create_example_plugin(self) -> dict[str, Any]:
         plugins_dir = get_plugins_dir()
         target = plugins_dir / EXAMPLE_PLUGIN_FILENAME
         if not target.exists():
             target.write_text(EXAMPLE_PLUGIN_SOURCE, encoding="utf-8")
+        if target.read_text(encoding="utf-8") == EXAMPLE_PLUGIN_SOURCE:
+            # Our own unmodified example: trusted on creation.
+            trusted = dict(self._get_trusted())
+            trusted[str(target)] = file_sha256(target)
+            self._set_trusted(trusted)
         plugins = self.discover()
         return {"ok": True, "path": str(target), "plugins": plugins}
 

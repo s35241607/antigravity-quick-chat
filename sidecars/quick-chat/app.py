@@ -65,6 +65,7 @@ from storage import (
     get_data_dir,
     get_plugins_dir,
     is_light_skin,
+    SECRET_KEYS,
     load_settings,
     save_settings,
 )
@@ -177,6 +178,9 @@ class JsApi:
     def open_plugins_folder(self) -> dict[str, Any]:
         return self._app.open_plugins_folder()
 
+    def trust_plugin(self, file_path: str) -> dict[str, Any]:
+        return self._app.trust_plugin(file_path)
+
     def create_example_plugin(self) -> dict[str, Any]:
         return self._app.create_example_plugin()
 
@@ -261,7 +265,10 @@ class QuickChatApp:
                 "translate": self.trigger_selection_translate,
             },
         )
-        self.plugin_manager = PluginManager()
+        self.plugin_manager = PluginManager(
+            get_trusted=lambda: dict(self.settings.get("trustedPlugins") or {}),
+            set_trusted=self._set_trusted_plugins,
+        )
         self.external_plugins: list[dict[str, Any]] = self.plugin_manager.discover()
         self.show_signal = ShowSignalListener(on_show=self.show_window)
         self.selection_tooltip = FloatingSelectionTooltip(
@@ -307,11 +314,19 @@ class QuickChatApp:
         presets = self.settings.get("presets", [])
         return presets[0] if presets else {}
 
+    def _public_settings(self) -> dict[str, Any]:
+        """Settings as sent to the WebView: secrets blanked, plus `<key>Set` flags."""
+        public = dict(self.settings)
+        for key in SECRET_KEYS:
+            public[f"{key}Set"] = bool(self.settings.get(key))
+            public[key] = ""
+        return public
+
     def get_initial_state(self) -> dict[str, Any]:
         toggle_ok, toggle_err = self.hotkeys.get_status("toggle")
         trans_ok, trans_err = self.hotkeys.get_status("translate")
         return {
-            "settings": self.settings,
+            "settings": self._public_settings(),
             "models": self.models,
             "quota": self.quota,
             "engineIcons": engine_icons(),
@@ -326,6 +341,16 @@ class QuickChatApp:
     def reload_plugins(self) -> list[dict[str, Any]]:
         self.external_plugins = self.plugin_manager.discover()
         return self.external_plugins
+
+    def _set_trusted_plugins(self, trusted: dict[str, str]) -> None:
+        self.settings["trustedPlugins"] = trusted
+        self.settings = save_settings(self.settings)
+
+    def trust_plugin(self, file_path: str) -> dict[str, Any]:
+        res = self.plugin_manager.trust(str(file_path or ""))
+        if res.get("ok"):
+            self.external_plugins = res.get("plugins", self.external_plugins)
+        return res
 
     def run_external_plugin(self, plugin_id: str, arg: str = "") -> dict[str, Any]:
         return self.plugin_manager.run_python_plugin(plugin_id, arg)
@@ -649,6 +674,16 @@ class QuickChatApp:
             pythonw = Path(sys.executable)
         actual_startup = set_startup_enabled(want_startup, pythonw, Path(__file__).resolve())
         next_settings["launchAtLogin"] = actual_startup
+        # The UI never holds stored secrets: an empty field keeps the saved key unless
+        # the user pressed 清除 (`<key>Clear`).
+        for key in SECRET_KEYS:
+            typed = str(next_settings.get(key) or "").strip()
+            clear = bool(next_settings.pop(f"{key}Clear", False))
+            next_settings.pop(f"{key}Set", None)
+            next_settings[key] = "" if clear else (typed or str(self.settings.get(key) or ""))
+        # Trust is granted only through trust_plugin(); a Settings draft opened earlier
+        # must not overwrite (or forge) it.
+        next_settings["trustedPlugins"] = dict(self.settings.get("trustedPlugins") or {})
         # Preserve the latest dragged window dimensions (Settings draft doesn't edit them).
         next_settings["windowWidth"] = self.settings.get("windowWidth", 0)
         next_settings["windowHeight"] = self.settings.get("windowHeight", 0)
@@ -697,6 +732,8 @@ class QuickChatApp:
         trans_ok, trans_err = self.hotkeys.get_status("translate")
         return {
             "ok": True,
+            "geminiApiKeySet": bool(self.settings.get("geminiApiKey")),
+            "anthropicApiKeySet": bool(self.settings.get("anthropicApiKey")),
             "hotkeyActive": toggle_ok,
             "hotkeyError": toggle_err,
             "translateHotkeyActive": trans_ok,
@@ -1277,8 +1314,11 @@ class QuickChatApp:
         if not agy:
             return
         try:
+            # A string command line, so the path is quoted for cmd.exe itself: as a list
+            # item an unquoted path containing & would be split into a second command.
+            # Windows paths cannot contain double quotes.
             subprocess.Popen(
-                ["cmd.exe", "/k", agy],
+                f'cmd.exe /k "{agy}"',
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
             )
         except Exception:

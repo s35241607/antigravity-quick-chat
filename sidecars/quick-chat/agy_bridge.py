@@ -514,6 +514,13 @@ class AgyBridge:
                 "--output-format",
                 "stream-json",
                 "--disable-slash-commands",
+                # Plan mode denies shell commands and file edits but keeps view_file
+                # (attachments) and plain answers. Selected text from web pages reaches
+                # this agent verbatim, so without it a prompt injection could run
+                # commands on the user's machine (verified: default mode runs them,
+                # --sandbox and a permissions deny list do not stop it).
+                "--mode",
+                "plan",
             ]
             if raw_model:
                 cmd.extend(["--model", raw_model])

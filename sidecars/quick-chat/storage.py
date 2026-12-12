@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import copy
+import ctypes
 import json
 import logging
 import os
@@ -11,6 +13,58 @@ from typing import Any
 
 log = logging.getLogger("quick-chat")
 _save_lock = threading.Lock()
+
+# Settings keys holding secrets: encrypted with Windows DPAPI on disk, never sent to the UI.
+SECRET_KEYS = ("geminiApiKey", "anthropicApiKey")
+_DPAPI_PREFIX = "dpapi:"
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """CryptProtectData / CryptUnprotectData for the current Windows user."""
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    fn.argtypes = [
+        ctypes.POINTER(_DataBlob), ctypes.c_wchar_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_DataBlob),
+    ]
+    fn.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DataBlob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DataBlob()
+    CRYPTPROTECT_UI_FORBIDDEN = 0x1
+    if not fn(ctypes.byref(blob_in), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(blob_out)):
+        raise OSError(ctypes.get_last_error(), "DPAPI call failed")
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+
+
+def protect_secret(value: str) -> str:
+    if not value:
+        return ""
+    return _DPAPI_PREFIX + base64.b64encode(_dpapi(value.encode("utf-8"), True)).decode("ascii")
+
+
+def unprotect_secret(stored: Any) -> str:
+    """Decrypt a stored secret. Plain (legacy) values pass through and are encrypted on
+    the next save; a value from another user / machine cannot be decrypted and reads as
+    empty."""
+    text = str(stored or "")
+    if not text.startswith(_DPAPI_PREFIX):
+        return text
+    try:
+        return _dpapi(base64.b64decode(text[len(_DPAPI_PREFIX):]), False).decode("utf-8")
+    except Exception as exc:
+        log.warning("could not decrypt a stored API key (%s); it must be entered again", exc)
+        return ""
 
 EMOJI_TO_ICON: dict[str, str] = {
     "🌐": "languages",
@@ -162,6 +216,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "selectionActions": DEFAULT_SELECTION_ACTIONS,
     "disabledLocalTools": [],
     "customPlugins": [],
+    "trustedPlugins": {},
     "presets": [
         {
             "id": "translate",
@@ -438,6 +493,12 @@ def _normalize(settings: dict[str, Any]) -> dict[str, Any]:
         )
     settings["disabledLocalTools"] = _sanitize_disabled_tools(settings.get("disabledLocalTools"))
     settings["customPlugins"] = _sanitize_custom_plugins(settings.get("customPlugins"))
+    trusted = settings.get("trustedPlugins")
+    settings["trustedPlugins"] = (
+        {str(k): str(v) for k, v in trusted.items() if isinstance(v, str)}
+        if isinstance(trusted, dict)
+        else {}
+    )
     presets = settings.get("presets")
     presets = [p for p in presets if isinstance(p, dict) and p.get("id")] if isinstance(presets, list) else []
     settings["presets"] = (
@@ -465,6 +526,8 @@ def load_settings() -> dict[str, Any]:
             log.error("settings.json unreadable (%s); kept as %s, using defaults", exc, backup.name)
         else:
             data.update(loaded)
+            for key in SECRET_KEYS:
+                data[key] = unprotect_secret(data.get(key))
             legacy = {"dark": "midnight", "light": "nordic"}
             data["theme"] = legacy.get(data.get("theme"), data.get("theme"))
     return _normalize(data)
@@ -473,7 +536,11 @@ def load_settings() -> dict[str, Any]:
 def save_settings(settings: dict[str, Any]) -> dict[str, Any]:
     _normalize(settings)
     path = settings_path()
-    payload = json.dumps(settings, ensure_ascii=False, indent=2)
+    # The in-memory dict keeps plain keys; only the file copy is encrypted.
+    on_disk = dict(settings)
+    for key in SECRET_KEYS:
+        on_disk[key] = protect_secret(str(settings.get(key) or ""))
+    payload = json.dumps(on_disk, ensure_ascii=False, indent=2)
     # JsApi calls run on separate threads; serialize writers and give each its own
     # temp file so two saves can never interleave into one corrupt file.
     with _save_lock:

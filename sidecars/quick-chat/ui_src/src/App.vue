@@ -39,6 +39,7 @@ import {
   useImageAttachments,
 } from './composables/useImageAttachments'
 import { useQuota } from './composables/useQuota'
+import { callApi, hasBridge, onBridgeError } from './utils/bridge'
 import { effortLabel, useModelFamilies } from './composables/useModelFamilies'
 import ModelSelect from './components/ModelSelect.vue'
 import { useSlashCommands } from './composables/useSlashCommands'
@@ -156,7 +157,7 @@ const {
 
 function handlePreviewTheme(skinId: ThemeSkin) {
   document.documentElement.setAttribute('data-theme', skinId)
-  window.pywebview?.api?.preview_theme(skinId)
+  void callApi('preview_theme', skinId)
 }
 
 watch(showSettings, (open) => {
@@ -170,7 +171,7 @@ function handleCloseSettings() {
   showSettings.value = false
   // Revert previewed theme and zoom back to saved values if user cancelled
   applyTheme()
-  window.pywebview?.api?.preview_theme(settings.value.theme)
+  void callApi('preview_theme', settings.value.theme)
   revertZoomPreview()
   focusInput()
 }
@@ -219,7 +220,7 @@ function selectModel(slug: string, toastMsg = '已切換模型') {
   const pid = activePreset.value?.id || ''
   modelOverrideByPreset[pid] = slug
   warmStateByPreset[pid] = 'idle'
-  window.pywebview?.api.clear_session(pid)
+  void callApi('clear_session', pid)
   showToast(toastMsg)
 }
 
@@ -239,9 +240,7 @@ async function selectSkin(skinId: ThemeSkin) {
   settings.value.theme = skinId
   showSkinMenu.value = false
   applyTheme()
-  if (window.pywebview?.api) {
-    await window.pywebview.api.save_settings(settings.value)
-  }
+  await callApi('save_settings', settings.value)
   const meta = THEME_SKINS.find((s) => s.id === skinId)
   if (meta) showToast(`已切換「${meta.name}」`)
   focusInput()
@@ -320,12 +319,8 @@ function selectPreset(id: string) {
   showSkinMenu.value = false
   scrollToBottom(true)
   focusInput()
-  if (
-    window.pywebview?.api &&
-    warmStateByPreset[id] !== 'warm' &&
-    warmStateByPreset[id] !== 'warming'
-  ) {
-    window.pywebview.api.prewarm_preset(id, modelOverrideByPreset[id] || '')
+  if (hasBridge() && warmStateByPreset[id] !== 'warm' && warmStateByPreset[id] !== 'warming') {
+    void callApi('prewarm_preset', id, modelOverrideByPreset[id] || '')
   }
 }
 
@@ -339,19 +334,27 @@ async function handleClear() {
   inputText.value = ''
   pendingImages.value = []
   resizeTextarea()
-  if (window.pywebview?.api) {
-    await window.pywebview.api.clear_session(pid)
-  }
+  await callApi('clear_session', pid)
   showToast(`已清空「${activePreset.value.name}」`)
   focusInput()
 }
 
+function openMarkdownLink(url: string) {
+  let host = '網頁'
+  try {
+    host = new URL(url).host || host
+  } catch {
+    return
+  }
+  void openExternalUrl(url, host)
+}
+
 async function openExternalUrl(url: string, label = '網頁') {
   if (!url) return
-  if (window.pywebview?.api?.open_url) {
-    const res = await window.pywebview.api.open_url(url)
-    if (!res.ok) {
-      showToast(res.error || '無法開啟網址')
+  if (hasBridge()) {
+    const res = await callApi('open_url', url)
+    if (!res?.ok) {
+      if (res) showToast(res.error || '無法開啟網址')
       return
     }
   } else {
@@ -411,8 +414,7 @@ function handleInstantExpand(s: InstantSuggestion) {
 
 
 async function handleReloadPlugins() {
-  if (!window.pywebview?.api?.reload_plugins) return
-  const list = await window.pywebview.api.reload_plugins()
+  const list = await callApi('reload_plugins')
   if (Array.isArray(list)) {
     externalPlugins.value = list
     showToast(`已重新載入 ${list.length} 個外部外掛`)
@@ -544,11 +546,7 @@ async function handleSend(
 async function handleStop() {
   const pid = activePreset.value.id
   if (!streamingByPreset[pid]) return
-  try {
-    await window.pywebview?.api.stop_generation(pid)
-  } catch (err) {
-    console.error('stop_generation failed', err)
-  }
+  await callApi('stop_generation', pid)
   flushDeltas()
   const list = messagesByPreset[pid] || []
   const last = list[list.length - 1]
@@ -685,9 +683,9 @@ function handleStreamEvent(payload: StreamEventPayload) {
 async function handlePasteBack(text: string) {
   const cleaned = (text || '').trim()
   if (!cleaned) return
-  if (window.pywebview?.api?.paste_to_previous) {
-    const res = await window.pywebview.api.paste_to_previous(cleaned)
-    if (!res.ok) {
+  if (hasBridge()) {
+    const res = await callApi('paste_to_previous', cleaned)
+    if (res && !res.ok) {
       showToast(res.error || '已複製到剪貼簿')
     }
   } else {
@@ -790,45 +788,54 @@ function handleHostAction(payload: HostActionPayload) {
 async function handleSaveSettings(nextSettings: AppSettings) {
   nextSettings.uiZoom = clampZoom(nextSettings.uiZoom)
   nextSettings.scaleWindowWithZoom = Boolean(nextSettings.scaleWindowWithZoom)
+  if (hasBridge()) {
+    // Save first: on failure the modal stays open with the draft intact.
+    const res = await callApi('save_settings', nextSettings)
+    if (!res?.ok) {
+      showToast('設定儲存失敗，請再試一次')
+      return
+    }
+    hotkeyError.value = res.hotkeyError
+    translateHotkeyError.value = res.translateHotkeyError
+    nextSettings.launchAtLogin = res.launchAtLogin
+    // Typed keys are now stored (encrypted) by the host; the UI keeps only the flags.
+    nextSettings.geminiApiKeySet = res.geminiApiKeySet
+    nextSettings.anthropicApiKeySet = res.anthropicApiKeySet
+    showToast(res.hotkeyError || res.translateHotkeyError ? '設定已儲存，部分熱鍵被佔用' : '設定已儲存')
+  }
+  nextSettings.geminiApiKey = ''
+  nextSettings.anthropicApiKey = ''
+  delete nextSettings.geminiApiKeyClear
+  delete nextSettings.anthropicApiKeyClear
   settings.value = nextSettings
   showSettings.value = false
   zoomPreviewDirty.value = false
   applyTheme()
   applyZoom()
-  if (window.pywebview?.api) {
-    try {
-      const res = await window.pywebview.api.save_settings(nextSettings)
-      hotkeyError.value = res.hotkeyError
-      translateHotkeyError.value = res.translateHotkeyError
-      settings.value.launchAtLogin = res.launchAtLogin
-      showToast(res.hotkeyError || res.translateHotkeyError ? '設定已儲存，部分熱鍵被佔用' : '設定已儲存')
-    } catch (err) {
-      console.error('save_settings failed', err)
-      showToast('設定儲存失敗，重新啟動後將還原')
-    }
-  }
   focusInput()
 }
 
 async function handleTogglePin() {
   settings.value.alwaysOnTop = !settings.value.alwaysOnTop
-  await window.pywebview?.api.toggle_always_on_top(settings.value.alwaysOnTop)
+  if (hasBridge() && (await callApi('toggle_always_on_top', settings.value.alwaysOnTop)) === null) {
+    settings.value.alwaysOnTop = !settings.value.alwaysOnTop
+    return
+  }
   showToast(settings.value.alwaysOnTop ? '已釘選置頂' : '已取消置頂（點視窗外自動收起）')
 }
 
 const windowMode = ref<WindowMode>('normal')
 
 async function toggleWindowMode(mode: Exclude<WindowMode, 'normal'>) {
-  const api = window.pywebview?.api
-  if (!api?.toggle_window_mode) return
-  const res = await api.toggle_window_mode(mode)
+  if (!hasBridge()) return
+  const res = await callApi('toggle_window_mode', mode)
   windowMode.value = res?.mode ?? 'normal'
   if (windowMode.value === 'fullscreen') showToast('全螢幕 · F11 或 Esc 離開')
   focusInput()
 }
 
 async function exitWindowMode() {
-  const res = await window.pywebview?.api.set_window_mode?.('normal')
+  const res = await callApi('set_window_mode', 'normal')
   windowMode.value = res?.mode ?? 'normal'
 }
 
@@ -836,7 +843,7 @@ const RESIZE_EDGES = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const
 
 function startWindowResize(edge: (typeof RESIZE_EDGES)[number]) {
   showSkinMenu.value = false
-  void window.pywebview?.api?.start_resize?.(edge)
+  void callApi('start_resize', edge)
 }
 
 function handleTopbarDblclick(e: MouseEvent) {
@@ -884,7 +891,7 @@ async function handleHide() {
   stopSpeaking()
   modelSelectRef.value?.close()
   showSkinMenu.value = false
-  await window.pywebview?.api.hide_window()
+  await callApi('hide_window')
 }
 
 async function handleCopy(text: string) {
@@ -892,15 +899,15 @@ async function handleCopy(text: string) {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text)
     } else {
-      await window.pywebview?.api.copy_text(text)
+      await callApi('copy_text', text)
     }
   } catch {
-    await window.pywebview?.api.copy_text(text)
+    await callApi('copy_text', text)
   }
 }
 
 async function handleOpenLogin() {
-  await window.pywebview?.api.open_login_terminal()
+  await callApi('open_login_terminal')
 }
 
 function handleComposerKeydown(e: KeyboardEvent) {
@@ -1156,6 +1163,7 @@ async function initBridge() {
 }
 
 onMounted(() => {
+  onBridgeError(showToast)
   window.__quickChatEvent = handleStreamEvent
   window.__quickChatAction = handleHostAction
   window.__quickChatFocus = () => focusInput()
@@ -1455,6 +1463,7 @@ onUnmounted(() => {
           @preview-image="openImagePreview"
           @regenerate="handleRegenerate"
           @edit="handleEditMessage"
+          @open-url="openMarkdownLink"
         />
       </div>
 

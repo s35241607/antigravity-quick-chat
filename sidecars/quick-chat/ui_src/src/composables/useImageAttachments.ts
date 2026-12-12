@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { AttachmentKind, ImageAttachment } from '../types'
+import { callApi } from '../utils/bridge'
 
 /** Most attachments sent with one message. */
 export const MAX_ATTACHMENTS = 5
@@ -101,10 +102,10 @@ export function useImageAttachments(opts: {
       window.removeEventListener('focus', done)
       input.removeEventListener('cancel', done)
       input.removeEventListener('change', done)
-      window.pywebview?.api?.set_file_dialog_open?.(false)
+      void callApi('set_file_dialog_open', false)
       focusInput()
     }
-    window.pywebview?.api?.set_file_dialog_open?.(true)
+    void callApi('set_file_dialog_open', true)
     input.addEventListener('cancel', done)
     input.addEventListener('change', done)
     window.addEventListener('focus', done)
