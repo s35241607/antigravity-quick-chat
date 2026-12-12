@@ -112,6 +112,8 @@ kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalUnlock.restype = wintypes.BOOL
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalFree.restype = wintypes.HGLOBAL
@@ -442,24 +444,51 @@ def get_clipboard_text() -> str | None:
         user32.CloseClipboard()
 
 
-def set_clipboard_text(text: str) -> bool:
+# Formats Windows reads to keep an entry out of clipboard history (Win+V), out of the
+# cloud clipboard sync, and away from clipboard managers.
+# https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+PRIVATE_CLIPBOARD_FORMATS: tuple[tuple[str, int], ...] = (
+    ("ExcludeClipboardContentFromMonitorProcessing", 0),
+    ("CanIncludeInClipboardHistory", 0),
+    ("CanUploadToCloudClipboard", 0),
+)
+
+
+def _set_clipboard_bytes(fmt: int, data: bytes) -> bool:
+    """Put `data` on the (already open) clipboard in format `fmt`."""
+    hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not hmem:
+        return False
+    ptr = kernel32.GlobalLock(hmem)
+    if not ptr:
+        kernel32.GlobalFree(hmem)
+        return False
+    ctypes.memmove(ptr, data, len(data))
+    kernel32.GlobalUnlock(hmem)
+    if not user32.SetClipboardData(fmt, hmem):
+        kernel32.GlobalFree(hmem)  # ownership only moves to the system on success
+        return False
+    return True
+
+
+def set_clipboard_text(text: str, private: bool = False) -> bool:
+    """Replace the clipboard with `text`.
+
+    private: the text only rides the clipboard on its way into another window (paste
+    back, restoring what the user had before Alt+E). It is then kept out of clipboard
+    history, cloud sync and clipboard managers; an explicit copy is left as a normal one.
+    """
     if not _open_clipboard():
         return False
     try:
         user32.EmptyClipboard()
-        encoded = (text + "\0").encode("utf-16le")
-        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
-        if not hmem:
+        if not _set_clipboard_bytes(CF_UNICODETEXT, (text + "\0").encode("utf-16le")):
             return False
-        ptr = kernel32.GlobalLock(hmem)
-        if not ptr:
-            kernel32.GlobalFree(hmem)
-            return False
-        ctypes.memmove(ptr, encoded, len(encoded))
-        kernel32.GlobalUnlock(hmem)
-        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
-            kernel32.GlobalFree(hmem)  # ownership only moves to the system on success
-            return False
+        if private:
+            for name, value in PRIVATE_CLIPBOARD_FORMATS:
+                fmt = user32.RegisterClipboardFormatW(name)
+                if fmt:
+                    _set_clipboard_bytes(fmt, value.to_bytes(4, "little"))
         return True
     except Exception:
         return False
@@ -592,7 +621,7 @@ def capture_selected_text() -> tuple[str, bool]:
     if prev_text is not None and captured:
         def _restore() -> None:
             time.sleep(0.12)
-            set_clipboard_text(prev_text)
+            set_clipboard_text(prev_text, private=True)
 
         threading.Thread(target=_restore, daemon=True).start()
 
@@ -634,8 +663,8 @@ def paste_text_to_window(hwnd: int, text: str) -> bool:
     """Copy text to clipboard, activate the target window, and send Ctrl+V."""
     if not text:
         return False
-    if not set_clipboard_text(text):
-        copy_to_clipboard(text)
+    if not set_clipboard_text(text, private=True):
+        copy_to_clipboard(text, private=True)
     if not hwnd or not activate_window(hwnd):
         return False
     try:
@@ -1461,9 +1490,11 @@ def set_glass_backdrop(hwnd: int, on: bool) -> bool:
     return extended == 0 and backdrop == 0
 
 
-def copy_to_clipboard(text: str) -> None:
-    if set_clipboard_text(text):
+def copy_to_clipboard(text: str, private: bool = False) -> None:
+    if set_clipboard_text(text, private=private):
         return
+    if private:
+        return  # clip.exe cannot mark the entry private: leave the clipboard as it is
     try:
         subprocess.run(
             ["clip"],

@@ -18,7 +18,10 @@
    - Raw HTML blocks and inline HTML returned inside LLM responses are escaped (`html` and `image` renderers hardened in `src/utils/markdown.ts`), preventing untrusted translated text from executing JavaScript inside the WebView2 bridge.
    - Only `http:` and `https:` links are permitted, and link labels are rendered through the same escaping renderer.
    - Clicking a link never navigates the WebView: it goes through the host's `open_url`, which accepts only `http(s)` and opens the system browser.
-   - A Content-Security-Policy in the page blocks external scripts, frames, forms and plugins.
+   - A Content-Security-Policy in the page blocks external scripts, frames, forms and plugins, and with
+     `connect-src 'none'` the page cannot open any network connection (fetch, WebSocket, beacon) even if a
+     script were injected. Calls to the host go through WebView2's message channel, which a CSP does not
+     govern. Only the `pnpm dev` server relaxes this, for hot reload.
 
 4. **API Key Handling (Optional)**
    - No API key is required when you use a signed-in CLI (Antigravity, Claude Code or Codex).
@@ -33,6 +36,16 @@
    - Text you select on a web page can contain instructions aimed at the model. The agy CLI runs in
      `--mode plan`, which denies shell commands; Claude Code is limited to the Read tool and Codex to a
      read-only sandbox.
+   - Read-only is not "sees nothing": Claude Code can read any file your account can. For text from an
+     untrusted page, prefer another engine, and do not open unfamiliar links in a reply.
+
+5a. **Clipboard**
+   - Alt+E sends Ctrl+C to the other program, so the selection is copied the same way as your own Ctrl+C,
+     and Flit then puts your previous clipboard text back.
+   - Flit's own transport writes (pasting a reply back, putting your previous text back, a paste the
+     target window refused) carry `ExcludeClipboardContentFromMonitorProcessing`,
+     `CanIncludeInClipboardHistory = 0` and `CanUploadToCloudClipboard = 0`: they stay out of clipboard
+     history (Win+V), the cloud clipboard and clipboard managers. The 複製 buttons are an ordinary copy.
 
 6. **External Plugins**
    - Python plugins in the `plugins` folder run in a separate `python -I` process with a timeout, and only

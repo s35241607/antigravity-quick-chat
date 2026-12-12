@@ -1318,7 +1318,7 @@ class FlitApp:
             return {"ok": False, "gone": True, "error": "這個視窗已經關閉了"}
         if input_blocked(target):
             # Windows drops keys sent to an elevated window: leave the paste to the user.
-            copy_to_clipboard(cleaned)
+            copy_to_clipboard(cleaned, private=True)
             return {
                 "ok": False,
                 "error": "這個視窗以系統管理員身分執行，無法自動貼上；回覆已複製，按 Enter 切過去後再貼上",
@@ -1689,7 +1689,7 @@ class FlitApp:
         either way)."""
         self.hide_window()
         if not target_hwnd:
-            copy_to_clipboard(text)
+            copy_to_clipboard(text, private=True)
             return {"ok": False, "error": "已複製到剪貼簿，但找不到先前的視窗"}
         if paste_text_to_window(target_hwnd, text):
             log.info("paste succeeded (hwnd=%s)", target_hwnd)
