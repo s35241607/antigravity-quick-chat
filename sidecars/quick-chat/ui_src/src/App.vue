@@ -30,6 +30,7 @@ import {
 import MessageBubble from './components/MessageBubble.vue'
 import ThemeSkinCard from './components/ThemeSkinCard.vue'
 import HistoryPanel from './components/HistoryPanel.vue'
+import ShortcutsHelp from './components/ShortcutsHelp.vue'
 import PresetIcon from './components/PresetIcon.vue'
 import SelectionActionBar from './components/SelectionActionBar.vue'
 import SettingsModal from './components/SettingsModal.vue'
@@ -106,6 +107,7 @@ const showSettings = ref(false)
 const modelSelectRef = ref<InstanceType<typeof ModelSelect> | null>(null)
 const showSkinMenu = ref(false)
 const showHistory = ref(false)
+const showShortcuts = ref(false)
 const historyPanelRef = ref<InstanceType<typeof HistoryPanel> | null>(null)
 const pendingSelection = ref('')
 const hasPrevWindow = ref(true)
@@ -1020,9 +1022,24 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     return
   }
 
+  // F1 / Ctrl + / -> keyboard shortcut help
+  if ((e.key === 'F1' || (e.ctrlKey && !e.altKey && e.key === '/')) && !showSettings.value) {
+    e.preventDefault()
+    showShortcuts.value = !showShortcuts.value
+    if (showShortcuts.value) {
+      showSkinMenu.value = false
+      showHistory.value = false
+      modelSelectRef.value?.close()
+    }
+    return
+  }
+
   if (e.key === 'Escape') {
     if (previewImageSrc.value) {
       closeImagePreview()
+    } else if (showShortcuts.value) {
+      showShortcuts.value = false
+      focusInput()
     } else if (showSkinMenu.value) {
       showSkinMenu.value = false
       focusInput()
@@ -1764,8 +1781,28 @@ onUnmounted(() => {
           <span>隱藏</span>
           <span class="kbd">Esc</span>
         </span>
+        <span class="bar-sep" />
+        <button
+          type="button"
+          class="action-hint shortcuts-btn"
+          title="所有快捷鍵 (F1 或 Ctrl + /)"
+          @click="showShortcuts = true"
+        >
+          <span class="shortcuts-btn-label">快捷鍵</span>
+          <span class="kbd">?</span>
+        </button>
       </div>
     </footer>
+
+    <transition name="fade">
+      <ShortcutsHelp
+        v-if="showShortcuts"
+        :hotkey="settings.hotkey"
+        :translate-hotkey="settings.translateHotkey"
+        :preset-count="settings.presets.length"
+        @close="showShortcuts = false; focusInput()"
+      />
+    </transition>
 
     <SettingsModal
       v-if="showSettings"
@@ -1945,6 +1982,13 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--text-muted);
   padding: 4px 8px 4px;
+}
+
+.skin-menu {
+  width: min(452px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 70px));
+  overflow-y: auto;
+  padding: 6px;
 }
 
 .skin-menu-grid {
@@ -2826,6 +2870,22 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+.shortcuts-btn {
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.shortcuts-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .bar-sep {
   width: 1px;
   height: 11px;
@@ -2855,7 +2915,8 @@ onUnmounted(() => {
 }
 
 @container actionbar (max-width: 360px) {
-  .hotkey-readout {
+  .hotkey-readout,
+  .shortcuts-btn-label {
     display: none;
   }
 }

@@ -73,3 +73,11 @@ def test_concurrent_saves_leave_valid_json(data_dir: Path) -> None:
         t.join()
     json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
     assert not list(data_dir.glob("*.tmp"))
+
+
+def test_only_three_corrupt_backups_are_kept(data_dir: Path) -> None:
+    for i in range(5):
+        (data_dir / f"settings.corrupt-{1000 + i}.json").write_text("old", encoding="utf-8")
+    (data_dir / "settings.json").write_text("{bad", encoding="utf-8")
+    storage.load_settings()
+    assert len(list(data_dir.glob("settings.corrupt-*.json"))) == 3

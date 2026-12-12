@@ -43,7 +43,9 @@
    - When 保存對話紀錄 is on (default), each finished question/answer is appended to
      `...\quick-chat\data\history\YYYY-MM.jsonl` on this machine only. Attachments are recorded by file
      name, never by content. Turns older than the retention period (default 30 days) are deleted at
-     startup; Settings can turn recording off or delete everything.
+     startup and every few hours, and the folder is capped at 100 MB (oldest turns go first, also with
+     永久保留). Settings can turn recording off or delete everything.
+   - The app log rotates at 1 MB with 2 backups (about 3 MB at most).
 
 8. **Temporary Data Hygiene**
    - Pasted screenshots are saved to a local scratch folder and automatically removed on `/clear` or shutdown.

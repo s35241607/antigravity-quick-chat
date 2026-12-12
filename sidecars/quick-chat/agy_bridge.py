@@ -502,8 +502,13 @@ class AgyBridge:
             self._anthropic_api_key = str(anthropic_api_key or "")
 
     def _reaper_loop(self) -> None:
+        last_scratch_purge = time.monotonic()  # __init__ already purged once
         while not self._stop_reaper.wait(timeout=15.0):
             now = time.monotonic()
+            if now - last_scratch_purge > 6 * 3600:
+                # Long-running sidecars never hit the startup purge again.
+                last_scratch_purge = now
+                _purge_stale_attachments()
             minutes = self._idle_reclaim_minutes
             cutoff = now - (minutes * 60.0) if minutes > 0 else float("-inf")
             to_reap: list[PresetSession] = []

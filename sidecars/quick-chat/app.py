@@ -119,11 +119,11 @@ def create_tray_image() -> Image.Image:
 
 
 
-def _safe_purge_history(days: int) -> None:
+def _safe_purge_history(days: int, force: bool = True) -> None:
     try:
-        history.purge_older_than(days)
+        history.maintain(days, force=force)
     except Exception:
-        log.exception("history purge failed")
+        log.exception("history maintenance failed")
 
 class JsApi:
     """Clean facade exposed to window.pywebview.api."""
@@ -154,10 +154,12 @@ class JsApi:
         if not self._app.settings.get("saveHistory", True) or not isinstance(record, dict):
             return False
         try:
-            return history.append(record)
+            ok = history.append(record)
         except Exception:
             log.exception("history append failed")
             return False
+        _safe_purge_history(int(self._app.settings.get("historyRetentionDays", 30)), force=False)
+        return ok
 
     def search_history(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
         try:

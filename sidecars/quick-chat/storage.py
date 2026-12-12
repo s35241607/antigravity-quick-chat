@@ -528,6 +528,8 @@ def load_settings() -> dict[str, Any]:
             backup = path.with_name(f"settings.corrupt-{int(time.time())}.json")
             try:
                 path.replace(backup)
+                for old in sorted(path.parent.glob("settings.corrupt-*.json"))[:-3]:
+                    old.unlink(missing_ok=True)  # keep the 3 newest backups
             except OSError:
                 pass
             log.error("settings.json unreadable (%s); kept as %s, using defaults", exc, backup.name)

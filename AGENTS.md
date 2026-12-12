@@ -42,6 +42,7 @@ antigravity-quick-chat/
         │   ├── ThemeSkinCard.vue    # Theme preview card (settings + title-bar theme menu)
         │   ├── MessageBubble.vue    # Markdown, structured translation cards, paste-back, tool card host
         │   ├── HistoryPanel.vue     # Title-bar 歷史 popover: search + read-only conversation view
+        │   ├── ShortcutsHelp.vue    # F1 / Ctrl+/ keyboard shortcut overlay (keep in sync with handleGlobalKeydown)
         │   ├── ToolResultCard.vue   # Local zero-quota converter/generator result card
         │   ├── SelectionActionBar.vue # In-window selection action bar
         │   ├── CustomSelect.vue     # Themed select dropdown
@@ -151,7 +152,7 @@ It does the steps below and exits 1 (printing the new log lines) if the boot is 
 - External Python plugins run only in a child process (`plugin_runner.py`, `python -I`, timeout) and only when `settings.trustedPlugins[path]` equals the file's current SHA-256; an untrusted file is never imported, not even for metadata. Trust changes only through `trust_plugin()` (save_settings keeps the stored map). A trusted plugin still has full user rights: never describe it as sandboxed, and never auto-trust anything except our own unmodified example.
 - Frontend code calls Python only through `callApi()` in `utils/bridge.ts` (returns `null` on failure and shows a toast). Settings close only after a successful save.
 - Links in rendered markdown are intercepted and opened through `open_url`; the WebView never navigates. `ui_src/index.html` carries a CSP: keep it when editing the page shell.
-- Conversation history (`history.py`) stays on this machine; attachments are stored by file name only.
+- Conversation history (`history.py`) stays on this machine; attachments are stored by file name only; `maintain()` (retention + 100 MB cap) runs at startup and every 6 h from `append_history`.
 - `storage.py`: all validation lives in `_normalize()` (shared by load and save); writes go through `_save_lock`; an unreadable `settings.json` is kept as `settings.corrupt-<ts>.json`, never overwritten.
 - Model slugs reach CLI command lines: keep the `claude_code_command()` character check, and never use `shell=True`.
 - `localTools.ts` math evaluation MUST use the recursive-descent parser — NEVER `eval()` or `new Function()`.

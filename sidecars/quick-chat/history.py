@@ -23,6 +23,13 @@ log = logging.getLogger("quick-chat")
 _lock = threading.Lock()
 MAX_FIELD_CHARS = 100_000
 SNIPPET_CHARS = 160
+# Hard ceiling for the whole history folder, also with 永久保留: oldest turns go first
+# until it is back under TRIM_TO_BYTES.
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
+TRIM_TO_BYTES = 80 * 1024 * 1024
+# The app can run for weeks without a restart, so cleanup also runs from append().
+MAINTENANCE_INTERVAL_S = 6 * 3600
+_last_maintenance = 0.0
 
 
 def history_dir() -> Path:
@@ -173,6 +180,46 @@ def delete(conv: str) -> int:
                 removed += len(records) - len(keep)
                 _rewrite(path, keep)
     return removed
+
+
+def enforce_size_cap(max_bytes: int = MAX_TOTAL_BYTES, trim_to: int = TRIM_TO_BYTES) -> int:
+    """If the history folder is over `max_bytes`, drop the oldest turns until it is
+    at most `trim_to`. Returns turns removed."""
+    removed = 0
+    with _lock:
+        files = sorted(history_dir().glob("*.jsonl"))  # oldest month first
+        total = sum(p.stat().st_size for p in files)
+        if total <= max_bytes:
+            return 0
+        for path in files:
+            if total <= trim_to:
+                break
+            size = path.stat().st_size
+            if total - size >= trim_to:
+                removed += len(_read(path))
+                path.unlink(missing_ok=True)
+                total -= size
+                continue
+            records = _read(path)  # file order is append order, i.e. oldest first
+            keep_from = 0
+            while keep_from < len(records) and total > trim_to:
+                total -= len(json.dumps(records[keep_from], ensure_ascii=False).encode("utf-8")) + 1
+                keep_from += 1
+            removed += keep_from
+            _rewrite(path, records[keep_from:])
+    log.info("history: over %d MB, removed %d oldest turns", max_bytes // (1024 * 1024), removed)
+    return removed
+
+
+def maintain(retention_days: int, force: bool = False) -> None:
+    """Retention purge + size cap, at most every MAINTENANCE_INTERVAL_S unless forced."""
+    global _last_maintenance
+    now = time.monotonic()
+    if not force and _last_maintenance and now - _last_maintenance < MAINTENANCE_INTERVAL_S:
+        return
+    _last_maintenance = now
+    purge_older_than(retention_days)
+    enforce_size_cap()
 
 
 def purge_older_than(days: int) -> int:
