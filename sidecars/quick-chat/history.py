@@ -127,32 +127,31 @@ def search(query: str = "", limit: int = 50) -> list[dict[str, Any]]:
     An empty query lists the most recent conversations."""
     q = (query or "").strip().lower()
     limit = max(1, min(int(limit or 50), 200))
-    seen: set[str] = set()
-    rows: list[dict[str, Any]] = []
+    best: dict[str, dict[str, Any]] = {}  # conv -> its newest matching turn
     with _lock:
         for rec in _records_newest_first():
-            conv = rec["conv"]
-            if conv in seen:
-                continue
             user = str(rec.get("user") or "")
             assistant = str(rec.get("assistant") or "")
             if q and q not in user.lower() and q not in assistant.lower() and q not in str(rec.get("presetName") or "").lower():
                 continue
-            seen.add(conv)
-            hit_in_user = bool(q) and q in user.lower()
-            rows.append(
-                {
-                    "conv": conv,
-                    "preset": rec.get("preset", ""),
-                    "presetName": rec.get("presetName", ""),
-                    "model": rec.get("model", ""),
-                    "ts": rec.get("ts", 0),
-                    "title": _snippet(user, "")[:80] or "（附件）",
-                    "snippet": _snippet(user if hit_in_user else assistant, q),
-                }
-            )
-            if len(rows) >= limit:
-                break
+            prev = best.get(rec["conv"])
+            if prev is None or int(rec.get("ts") or 0) > int(prev.get("ts") or 0):
+                best[rec["conv"]] = rec
+    rows: list[dict[str, Any]] = []
+    for rec in sorted(best.values(), key=lambda r: int(r.get("ts") or 0), reverse=True)[:limit]:
+        user = str(rec.get("user") or "")
+        hit_in_user = bool(q) and q in user.lower()
+        rows.append(
+            {
+                "conv": rec["conv"],
+                "preset": rec.get("preset", ""),
+                "presetName": rec.get("presetName", ""),
+                "model": rec.get("model", ""),
+                "ts": rec.get("ts", 0),
+                "title": _snippet(user, "")[:80] or "（附件）",
+                "snippet": _snippet(user if hit_in_user else str(rec.get("assistant") or ""), q),
+            }
+        )
     return rows
 
 

@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+import storage
+
+
+def test_defaults_when_no_file() -> None:
+    s = storage.load_settings()
+    assert s["saveHistory"] is True
+    assert s["historyRetentionDays"] == 30
+    assert s["trustedPlugins"] == {}
+
+
+def test_normalize_repairs_bad_values(data_dir: Path) -> None:
+    (data_dir / "settings.json").write_text(
+        json.dumps({"historyRetentionDays": "abc", "idleReclaimMinutes": -5, "trustedPlugins": ["x"]}),
+        encoding="utf-8",
+    )
+    s = storage.load_settings()
+    assert s["historyRetentionDays"] == 30
+    assert s["idleReclaimMinutes"] == 0
+    assert s["trustedPlugins"] == {}
+
+
+def test_corrupt_file_is_kept_not_overwritten(data_dir: Path) -> None:
+    (data_dir / "settings.json").write_text("{not json", encoding="utf-8")
+    s = storage.load_settings()
+    assert s["theme"]  # defaults
+    backups = list(data_dir.glob("settings.corrupt-*.json"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "{not json"
+
+
+def test_api_keys_are_encrypted_on_disk_and_round_trip(data_dir: Path) -> None:
+    s = storage.load_settings()
+    s["geminiApiKey"] = "AIza-secret-123"
+    storage.save_settings(s)
+    raw = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    assert raw["geminiApiKey"].startswith("dpapi:")
+    assert "secret" not in raw["geminiApiKey"]
+    assert s["geminiApiKey"] == "AIza-secret-123"  # in-memory copy stays plain
+    assert storage.load_settings()["geminiApiKey"] == "AIza-secret-123"
+
+
+def test_legacy_plaintext_key_is_read_then_encrypted(data_dir: Path) -> None:
+    (data_dir / "settings.json").write_text(json.dumps({"anthropicApiKey": "sk-ant-plain"}), encoding="utf-8")
+    s = storage.load_settings()
+    assert s["anthropicApiKey"] == "sk-ant-plain"
+    storage.save_settings(s)
+    raw = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    assert raw["anthropicApiKey"].startswith("dpapi:")
+
+
+def test_undecryptable_key_reads_as_empty() -> None:
+    assert storage.unprotect_secret("dpapi:AAAAbroken") == ""
+
+
+def test_concurrent_saves_leave_valid_json(data_dir: Path) -> None:
+    base = storage.load_settings()
+
+    def worker(i: int) -> None:
+        s = dict(base)
+        s["idleReclaimMinutes"] = i
+        storage.save_settings(s)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    assert not list(data_dir.glob("*.tmp"))
